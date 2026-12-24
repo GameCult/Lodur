@@ -404,6 +404,7 @@ namespace Lodur
                 _drained = 0.0;
                 _drawnLive = 0.0;
                 _drawnPooled = 0.0;
+                EvaluateSeverance();
                 return;
             }
 
@@ -420,39 +421,8 @@ namespace Lodur
                 if (_slotSeverity[s] <= 0.0) _slotDef[s] = -1;
             }
 
-            // 1b. Single sever rule: raw summed severity of live Severs afflictions per unsevered part, propagated parent-before-child.
-            Array.Clear(_severLoad, 0, _severLoad.Length);
-            for (var s = 0; s < _slotDef.Length; s++)
-            {
-                if (_slotDef[s] >= 0 && _defs[_slotDef[s]].Severs && !_partSevered[_slotPart[s]])
-                {
-                    _severLoad[_slotPart[s]] += _slotSeverity[s];
-                }
-            }
-
-            if (!_partSevered[0] && _severLoad[0] >= _severThreshold[0])
-            {
-                _partSevered[0] = true;
-            }
-
-            for (var p = 1; p < _partSevered.Length; p++)
-            {
-                if (_partSevered[p]) continue;
-                if (_partSevered[_body.ParentOf(p)])
-                {
-                    _partSevered[p] = true;
-                }
-                else if (_severLoad[p] >= _severThreshold[p])
-                {
-                    _partSevered[p] = true;
-                    var pj = _parentJoint[p];
-                    if (pj >= 0 && !_jointSevered[pj])
-                    {
-                        _jointSevered[pj] = true;
-                        _pendingSevered[_pendingSeveredCount++] = pj;
-                    }
-                }
-            }
+            // 1b. Single sever rule: raw summed severity of live Severs afflictions per intact joint, propagated parent-before-child.
+            EvaluateSeverance();
 
             // 2. Integrity from the severities of the Injures afflictions.
             Array.Clear(_injury, 0, _injury.Length);
@@ -701,6 +671,42 @@ namespace Lodur
             var v = e.Eval(x);
             if (e.Op == EffectOp.Offset) offset += v;
             else factor *= v;
+        }
+
+        private void EvaluateSeverance()
+        {
+            Array.Clear(_severLoad, 0, _severLoad.Length);
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] < 0 || !_defs[_slotDef[s]].Severs) continue;
+                var part = _slotPart[s];
+                var pj = _parentJoint[part];
+                if (pj < 0 ? !_partSevered[part] : !_jointSevered[pj])
+                {
+                    _severLoad[part] += _slotSeverity[s];
+                }
+            }
+
+            if (!_partSevered[0] && _severLoad[0] >= _severThreshold[0])
+            {
+                _partSevered[0] = true;
+            }
+
+            for (var p = 1; p < _partSevered.Length; p++)
+            {
+                if (!_partSevered[p] && _partSevered[_body.ParentOf(p)])
+                {
+                    _partSevered[p] = true;
+                }
+
+                var pj = _parentJoint[p];
+                if (pj >= 0 && !_jointSevered[pj] && _severLoad[p] >= _severThreshold[p])
+                {
+                    _partSevered[p] = true;
+                    _jointSevered[pj] = true;
+                    _pendingSevered[_pendingSeveredCount++] = pj;
+                }
+            }
         }
 
         private static double Clamp01(double x) => x < 0.0 ? 0.0 : x > 1.0 ? 1.0 : x;

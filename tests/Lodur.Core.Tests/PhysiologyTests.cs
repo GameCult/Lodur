@@ -998,4 +998,49 @@ public sealed class PhysiologyTests
         Assert.Throws<ArgumentException>(() => p.IsJointSevered(-1));
         Assert.Throws<ArgumentException>(() => p.IsJointSevered(body.Joints.Count));
     }
+
+    [Fact]
+    public void Severing_continues_after_death_and_on_detached_limbs()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var torso = body.PartIndex("Torso");
+        var head = body.PartIndex("Head");
+        var upperL = body.PartIndex("UpperArm", Side.Left);
+        var lowerL = body.PartIndex("LowerArm", Side.Left);
+        var spine = body.JointIndex("Spine");
+        var neck = body.JointIndex("Neck");
+        var shoulderL = body.JointIndex("Shoulder", Side.Left);
+        var elbowL = body.JointIndex("Elbow", Side.Left);
+        var cut = plan.AfflictionIndex("Cut");
+
+        int[] Layers(int part) => new[] { p.TissueIndex(part, "Skin"), p.TissueIndex(part, "Fat"), p.TissueIndex(part, "Muscle") };
+
+        // 1. Cut Fella in half at Spine -> kills him (Dead == true, Spine severed).
+        for (var i = 0; i < 4; i++) Assert.True(p.Afflict(cut, torso, Layers(torso), 21.0));
+        p.Step(0.01);
+        Assert.True(p.Dead);
+        Assert.Equal(DeathCause.VitalTissue, p.Cause);
+        Assert.True(p.IsJointSevered(spine));
+        Span<int> drained = stackalloc int[body.Joints.Count];
+        Assert.Equal(1, p.DrainSeveredJoints(drained));
+        Assert.Equal(spine, drained[0]);
+
+        // 2. Keep chopping the dead corpse: decapitate Head and sever Shoulder.Left, then chop detached LowerArm.Left at Elbow.Left.
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(cut, head, Layers(head), 21.0));
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(cut, upperL, Layers(upperL), 20.0));
+        p.Step(0.01);
+        Assert.True(p.IsJointSevered(neck));
+        Assert.True(p.IsJointSevered(shoulderL));
+        Assert.Equal(2, p.DrainSeveredJoints(drained));
+
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(cut, lowerL, Layers(lowerL), 20.0));
+        p.Step(0.01);
+        Assert.True(p.IsJointSevered(elbowL));
+        Assert.Equal(1, p.DrainSeveredJoints(drained));
+        Assert.Equal(elbowL, drained[0]);
+        Assert.Equal(0.0, p.Pain);
+        Assert.Equal(0.0, p.Bleed(torso));
+    }
 }
