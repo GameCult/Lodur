@@ -21,6 +21,9 @@ namespace Lodur.Body.Ymir
         private readonly Box3DSoaWorld _world;
         private readonly int[] _bodyLane;
         private readonly int[] _jointLane;
+        private readonly uint[] _jointGen;
+        private readonly bool[] _severed;
+        private readonly int[] _parentJoint;
         // The airway sensors, one per plan opening, when Build created them (a world with no particle system has none); Ragdoll is their one owner. Ask and taken are TakeDrawn's scratch.
         private readonly Box3DSoaConstraintHandle[] _sensors;
         private readonly float[] _ask, _taken;
@@ -40,6 +43,11 @@ namespace Lodur.Body.Ymir
             Plan = plan;
             _bodyLane = new int[plan.Parts.Count];
             _jointLane = new int[plan.Joints.Count];
+            _jointGen = new uint[plan.Joints.Count];
+            _severed = new bool[plan.Joints.Count];
+            _parentJoint = new int[plan.Parts.Count];
+            for (var p = 0; p < _parentJoint.Length; p++) _parentJoint[p] = -1;
+            for (var j = 0; j < plan.Joints.Count; j++) _parentJoint[plan.Joints[j].Child] = j;
             _sensors = new Box3DSoaConstraintHandle[plan.AirwayOpenings.Count];
             _ask = new float[plan.AirwayOpenings.Count];
             _taken = new float[plan.AirwayOpenings.Count];
@@ -61,6 +69,31 @@ namespace Lodur.Body.Ymir
 
         /// <summary>World lane index of a joint, by plan joint ordinal.</summary>
         public int JointLane(int joint) => _jointLane[joint];
+
+        /// <summary>Live Ymir joint handle (lane and generation) captured when the ragdoll was built, by plan joint ordinal.</summary>
+        public Box3DSoaJointHandle JointHandle(int joint) => new Box3DSoaJointHandle(_jointLane[joint], _jointGen[joint]);
+
+        /// <summary>True once <see cref="SeverJoint"/> has destroyed this joint in the physics world.</summary>
+        public bool IsSevered(int joint) => _severed[joint];
+
+        /// <summary>
+        /// Destroys the joint in the Ymir world and marks it severed. Idempotent: returns false if already severed;
+        /// calls <see cref="Box3DSoaWorld.DestroyJoint"/> before marking so a failed call leaves state unchanged, and returns true on success.
+        /// </summary>
+        public bool SeverJoint(int joint)
+        {
+            if (_severed[joint]) return false;
+            _world.DestroyJoint(JointHandle(joint));
+            _severed[joint] = true;
+            return true;
+        }
+
+        /// <summary>Configures overload-reporting thresholds for a joint in Ymir; returns early when the joint is already severed.</summary>
+        public void SetJointThresholds(int joint, float forceThreshold, float torqueThreshold)
+        {
+            if (_severed[joint]) return;
+            _world.SetJointThresholds(JointHandle(joint), forceThreshold, torqueThreshold);
+        }
 
         /// <summary>
         /// Body and joint capacity a world needs to hold one ragdoll of <paramref name="plan"/> (plus whatever else the caller adds), and the sensor
@@ -102,8 +135,10 @@ namespace Lodur.Body.Ymir
             {
                 var d = plan.Joints[j];
                 var kind = d.Kind == JointKind.Spherical ? Box3DSoaJointKind.Spherical : Box3DSoaJointKind.Revolute;
-                r._jointLane[j] = world.AddJoint(kind, r._bodyLane[d.Parent], r._bodyLane[d.Child],
+                var handle = world.AddJoint(kind, r._bodyLane[d.Parent], r._bodyLane[d.Child],
                     (ox + d.Anchor.X, d.Anchor.Y, oz + d.Anchor.Z), d.Axis, limit: true, lower: d.Lower, upper: d.Upper, coneAngle: d.Cone);
+                r._jointLane[j] = handle.Lane;
+                r._jointGen[j] = handle.Generation;
                 r._gains[j] = d.Gains;
             }
 
@@ -144,6 +179,7 @@ namespace Lodur.Body.Ymir
             var v = _world.View;
             for (var m = 0; m < _gains.Length; m++)
             {
+                if (_severed[m]) continue;
                 var j = _jointLane[m];
                 var rotation = new Quat(v.JointRotationX[j], v.JointRotationY[j], v.JointRotationZ[j], v.JointRotationW[j]);
                 PdMuscle.Torque(rotation, v.JointAngularVelocityX[j], v.JointAngularVelocityY[j], v.JointAngularVelocityZ[j],
@@ -197,6 +233,8 @@ namespace Lodur.Body.Ymir
 
             for (var p = n - 1; p > 0; p--) // BodyPlan puts every parent before its child
             {
+                var pj = _parentJoint[p];
+                if (pj < 0 || _severed[pj]) continue;
                 var q = Plan.ParentOf(p);
                 if (q < 0) continue;
                 _mass[q] += _mass[p];
@@ -207,6 +245,7 @@ namespace Lodur.Body.Ymir
 
             for (var m = 0; m < _gains.Length; m++)
             {
+                if (_severed[m]) continue;
                 var j = _jointLane[m];
                 var c = Plan.Joints[m].Child;
                 var rx = _momentX[c] - _mass[c] * v.JointOriginX[j];
@@ -238,9 +277,29 @@ namespace Lodur.Body.Ymir
 
         private int CommonAncestor(int a, int b)
         {
-            while (_depth[a] > _depth[b]) a = Plan.ParentOf(a);
-            while (_depth[b] > _depth[a]) b = Plan.ParentOf(b);
-            while (a != b) { a = Plan.ParentOf(a); b = Plan.ParentOf(b); }
+            while (_depth[a] > _depth[b])
+            {
+                var pj = _parentJoint[a];
+                if (pj < 0 || _severed[pj]) return -1;
+                a = Plan.ParentOf(a);
+            }
+
+            while (_depth[b] > _depth[a])
+            {
+                var pj = _parentJoint[b];
+                if (pj < 0 || _severed[pj]) return -1;
+                b = Plan.ParentOf(b);
+            }
+
+            while (a != b)
+            {
+                var pja = _parentJoint[a];
+                var pjb = _parentJoint[b];
+                if (pja < 0 || _severed[pja] || pjb < 0 || _severed[pjb]) return -1;
+                a = Plan.ParentOf(a);
+                b = Plan.ParentOf(b);
+            }
+
             return a;
         }
 
