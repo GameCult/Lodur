@@ -17,9 +17,9 @@ namespace Lodur
 
     /// <summary>
     /// What an effect's curve is read at: its affliction's severity or age (in its clock's seconds), or an organism value as the step began:
-    /// the blood loss or the brain oxygen. Severity and Age belong to an affliction alone; BloodLoss and BrainOxygen index the organism's driver array.
+    /// the blood loss, the brain oxygen or the pain. Severity and Age belong to an affliction alone; BloodLoss, BrainOxygen and Pain index the organism's driver array.
     /// </summary>
-    public enum EffectDriver { Severity, Age, BloodLoss, BrainOxygen }
+    public enum EffectDriver { Severity, Age, BloodLoss, BrainOxygen, Pain }
 
     /// <summary>
     /// The material of a layer simulated as a particle sheet. <paramref name="Spacing"/> is the particle spacing in m. The compliances are
@@ -54,6 +54,17 @@ namespace Lodur
     /// <summary>The one tissue stack of a part, outside-in, owned by <see cref="PhysiologyPlan.Parts"/> and joined to a <see cref="BodyPlan"/> only through <see cref="PhysiologyPlan.Resolve"/>.</summary>
     public readonly record struct PartTissuesDef(string PartLabel, Side Side, IReadOnlyList<TissueDef> Tissues)
     {
+        /// <summary>Raw summed severity of <see cref="AfflictionDef.Severs"/> afflictions on this part that severs its attaching joint; +infinity never severs.</summary>
+        public double SeverThreshold { get; init; } = double.PositiveInfinity;
+
+        /// <summary>True when severing this part kills immediately with <see cref="DeathCause.VitalTissue"/>.</summary>
+        public bool SeverKills { get; init; }
+
+        /// <summary>Nominal stump bleed rate in m^3/s added to the parent part (scaled by BloodPumping) once this part's attaching joint severs.</summary>
+        public double StumpBleedPerSecond { get; init; }
+
+        /// <summary>Stump pain in [0, 1] added to tissue pain while this part's attaching joint is severed and its parent remains unsevered.</summary>
+        public double StumpPain { get; init; }
         /// <summary>
         /// The layers a wound of <paramref name="depth"/> (m, finite and above 0) at <paramref name="point"/> (the part's frame) reaches, written into <paramref name="layers"/> as stack indices in stack order; returns the count.
         /// Stack order is depth order: with B the summed Thickness of the shells listed before a tissue, a shell is reached iff depth exceeds B, and a core iff depth exceeds B and (it has no Site, or depth exceeds the distance from point to the Site's centre less its radius).
@@ -154,7 +165,14 @@ namespace Lodur
     /// A kind of harm or condition. <paramref name="SeverityRate"/> is per second of its clock (negative heals); an Injures
     /// affliction's severity is HP lost from its tissue; a live affliction's effects apply while it lives.
     /// </summary>
-    public readonly record struct AfflictionDef(string Label, PhysiologyClock Clock, double SeverityRate, bool Injures, IReadOnlyList<Effect> Effects);
+    public readonly record struct AfflictionDef(string Label, PhysiologyClock Clock, double SeverityRate, bool Injures, IReadOnlyList<Effect> Effects)
+    {
+        /// <summary>Tissue pain per unit of live severity (for Injures afflictions, weighted and capped per tissue by HP lost).</summary>
+        public double PainPerSeverity { get; init; }
+
+        /// <summary>True when live severity contributes toward the part's <see cref="PartTissuesDef.SeverThreshold"/>.</summary>
+        public bool Severs { get; init; }
+    }
 
     /// <summary>
     /// Physiology as content: tissue stacks per body part, the afflictions that can be bound, the organism-wide effects of the organism's blood
@@ -275,6 +293,21 @@ namespace Lodur
         {
             foreach (var p in Parts)
             {
+                if (!(p.SeverThreshold > 0.0))
+                {
+                    throw new ArgumentException($"part '{p.PartLabel}' {p.Side}: SeverThreshold must be above 0 (or +inf).");
+                }
+
+                if (!(IsFinite(p.StumpBleedPerSecond) && p.StumpBleedPerSecond >= 0.0))
+                {
+                    throw new ArgumentException($"part '{p.PartLabel}' {p.Side}: StumpBleedPerSecond is not finite and at least 0.");
+                }
+
+                if (!(IsFinite(p.StumpPain) && p.StumpPain >= 0.0 && p.StumpPain <= 1.0))
+                {
+                    throw new ArgumentException($"part '{p.PartLabel}' {p.Side}: StumpPain is not finite and in [0, 1].");
+                }
+
                 var seen = new HashSet<string>();
                 var core = false;
                 foreach (var t in p.Tissues)
@@ -323,6 +356,7 @@ namespace Lodur
                 _afflictionIndex.Add(a.Label, i);
                 if (!Enum.IsDefined(typeof(PhysiologyClock), a.Clock)) throw new ArgumentException($"affliction '{a.Label}': the clock is not defined.");
                 if (!IsFinite(a.SeverityRate)) throw new ArgumentException($"affliction '{a.Label}': the severity rate is not finite.");
+                if (!(IsFinite(a.PainPerSeverity) && a.PainPerSeverity >= 0.0)) throw new ArgumentException($"affliction '{a.Label}': PainPerSeverity is not finite and at least 0.");
                 foreach (var e in a.Effects)
                 {
                     ValidateEffect(e, $"affliction '{a.Label}'");

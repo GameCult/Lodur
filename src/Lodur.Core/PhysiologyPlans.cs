@@ -45,10 +45,17 @@ namespace Lodur
         public static PhysiologyPlan Humanoid()
         {
             var parts = new List<PartTissuesDef>();
-            void Stack(string part, Side side, params TissueDef[] tissues) => parts.Add(new PartTissuesDef(part, side, tissues));
+            void Stack(string part, Side side, double severThreshold, bool severKills, double stumpBleed, double stumpPain, params TissueDef[] tissues) =>
+                parts.Add(new PartTissuesDef(part, side, tissues)
+                {
+                    SeverThreshold = severThreshold,
+                    SeverKills = severKills,
+                    StumpBleedPerSecond = stumpBleed,
+                    StumpPain = stumpPain,
+                });
 
-            Stack("Pelvis", Side.Center, Skin(10), Fat(10), MuscleSheet(30), Bone("Pelvis", 25), new TissueDef("Gut", 20, GutV));
-            Stack("Torso", Side.Center,
+            Stack("Pelvis", Side.Center, double.PositiveInfinity, false, 0.0, 0.0, Skin(10), Fat(10), MuscleSheet(30), Bone("Pelvis", 25), new TissueDef("Gut", 20, GutV));
+            Stack("Torso", Side.Center, 240.0, true, 1.0e-4, 0.50,
                 Skin(10), Fat(10), MuscleSheet(40), Bone("Ribcage", 25),
                 // Organ sites (placeholders in the part's frame, left is +x, probed against PartTissuesDef.Reach); the ribcage stays unsited and fills the torso.
                 new TissueDef("Heart", 15, HeartV, BloodPumping: 1.0) { Site = new TissueSite((0.02f, 0.05f, 0.03f), 0.05f) },
@@ -61,7 +68,7 @@ namespace Lodur
             // The neck's muscle carries the Neck joint's motor weight: the head has to be a joint child with a muscle (spec discrepancy, report deviation).
             // Head sites are placeholders in the part's frame (+z face, -y chin), probed against PartTissuesDef.Reach: the neck muscle low at the chin, skull and brain about the crown, the larynx at the throat.
             // The carotids lie at the side of the neck, 0.055 m either side of the midline (placeholders), after the fat and before the muscle: a depth-2 cm wound at the side reaches one, the front of the throat does not.
-            Stack("Head", Side.Center, Skin(5), Fat(5),
+            Stack("Head", Side.Center, 180.0, true, 1.0e-4, 0.50, Skin(5), Fat(5),
                 new TissueDef("CarotidLeft", 10, VesselV) { Site = new TissueSite((0.055f, -0.07f, 0.01f), 0.012f) },
                 new TissueDef("CarotidRight", 10, VesselV) { Site = new TissueSite((-0.055f, -0.07f, 0.01f), 0.012f) },
                 Muscle(25) with { Site = new TissueSite((0f, -0.085f, -0.01f), 0.06f) }, Bone("Skull", 25) with { Site = new TissueSite((0f, 0.02f, -0.005f), 0.09f) },
@@ -69,16 +76,16 @@ namespace Lodur
                 new TissueDef("Larynx", 10, LarynxV) { AirwayShare = MucosaShare, Site = new TissueSite((0f, -0.075f, 0.06f), 0.015f) });
             foreach (var side in new[] { Side.Left, Side.Right })
             {
-                Stack("UpperArm", side, Skin(8), Fat(8), MuscleSheet(30), Bone("Humerus", 25));
-                Stack("LowerArm", side, Skin(8), Fat(8), MuscleSheet(25), Bone("Radius", 20));
+                Stack("UpperArm", side, 160.0, false, 6.0e-5, 0.45, Skin(8), Fat(8), MuscleSheet(30), Bone("Humerus", 25));
+                Stack("LowerArm", side, 140.0, false, 4.0e-5, 0.35, Skin(8), Fat(8), MuscleSheet(25), Bone("Radius", 20));
                 // The femoral vessel runs at the inner thigh (sx +1 Left, -1 Right: the inner side is toward the midline), between the fat and the muscle sheet (placeholder site in the part's frame).
                 var sx = side == Side.Left ? 1f : -1f;
-                Stack("Thigh", side, Skin(10), Fat(10), new TissueDef("Femoral", 10, VesselV) { Site = new TissueSite((-sx * 0.032f, 0.12f, 0.032f), 0.012f) }, MuscleSheet(30), Bone("Femur", 25));
-                Stack("Shin", side, Skin(8), Fat(8), MuscleSheet(25), Bone("Tibia", 25));
-                Stack("Foot", side, Skin(5), Muscle(20), Bone("Bones", 25));
-                Stack("Palm", side, Skin(5), Muscle(20), Bone("Metacarpals", 15));
-                Stack("Thumb", side, Skin(3), Muscle(8), Bone("Bone", 8));
-                Stack("Fingers", side, Skin(3), Muscle(8), Bone("Bone", 8));
+                Stack("Thigh", side, 180.0, false, 8.0e-5, 0.45, Skin(10), Fat(10), new TissueDef("Femoral", 10, VesselV) { Site = new TissueSite((-sx * 0.032f, 0.12f, 0.032f), 0.012f) }, MuscleSheet(30), Bone("Femur", 25));
+                Stack("Shin", side, 150.0, false, 4.0e-5, 0.35, Skin(8), Fat(8), MuscleSheet(25), Bone("Tibia", 25));
+                Stack("Foot", side, 120.0, false, 2.0e-5, 0.25, Skin(5), Muscle(20), Bone("Bones", 25));
+                Stack("Palm", side, 100.0, false, 2.0e-5, 0.25, Skin(5), Muscle(20), Bone("Metacarpals", 15));
+                Stack("Thumb", side, 60.0, false, 5.0e-6, 0.15, Skin(3), Muscle(8), Bone("Bone", 8));
+                Stack("Fingers", side, 60.0, false, 5.0e-6, 0.15, Skin(3), Muscle(8), Bone("Bone", 8));
             }
 
             // RimWorld's blood-loss stages (research rw-blood-bleeding) as step offsets on consciousness, by fraction of the lethal loss.
@@ -90,20 +97,28 @@ namespace Lodur
             // 6-10 s after cerebral circulation stops, Rossen, Kabat and Anderson 1943; rulings bds-asphyxia-real-time, bds-heart-stop-stagger)
             var hypoxia = Curve(EffectTarget.Consciousness, EffectOp.Factor, EffectDriver.BrainOxygen, (0.10, 0.0), (0.35, 0.1), (0.70, 1.0));
 
+            // Pain shock to consciousness: non-lethal multiplicative floor at 0.08, breakpoint shifted to 0.94..0.96 so BDS default PainBoxChamber (~0.949) breaks naturally.
+            var painShock = Curve(EffectTarget.Consciousness, EffectOp.Factor, EffectDriver.Pain, (0.10, 1.0), (0.94, 0.85), (0.96, 0.08), (1.0, 0.08));
+
             var afflictions = new[]
             {
-                // Acute: a wound (Cut, Bruise) bleeds, clots and heals in real seconds whatever the slow scale (ruling bds-physiology-clock); Slow is for toxins, radiation and osmosis only. 1 mL/s per HP of severity
+                // Acute: a wound (Cut, Bruise, Tear) bleeds, clots and heals in real seconds whatever the slow scale (ruling bds-physiology-clock); Slow is for toxins, radiation and osmosis only. 1 mL/s per HP of severity
                 // (play-tuned), clotting with age (play-tuned); heals 10 HP per day of real seconds (RimWorld's rate).
                 new AfflictionDef("Cut", PhysiologyClock.Acute, -10.0 / Day, true, new[]
                 {
                     Curve(EffectTarget.Bleed, EffectOp.Offset, EffectDriver.Severity, (0.0, 0.0), (100.0, 1e-4)),
                     Curve(EffectTarget.Bleed, EffectOp.Factor, EffectDriver.Age, (0.0, 1.0), (60.0, 0.5), (300.0, 0.1)),
+                }) { PainPerSeverity = 0.0125, Severs = true },
+                new AfflictionDef("Bruise", PhysiologyClock.Acute, -20.0 / Day, true, Array.Empty<Effect>()) { PainPerSeverity = 0.008 },
+                new AfflictionDef("Tear", PhysiologyClock.Acute, -15.0 / Day, true, Array.Empty<Effect>()) { PainPerSeverity = 0.02, Severs = true },
+                new AfflictionDef("Concussion", PhysiologyClock.Acute, -0.15, false, new[]
+                {
+                    Curve(EffectTarget.Consciousness, EffectOp.Factor, EffectDriver.Severity, (0.0, 1.0), (1.0, 0.12), (2.0, 0.08)),
                 }),
-                new AfflictionDef("Bruise", PhysiologyClock.Acute, -20.0 / Day, true, Array.Empty<Effect>()),
             };
 
             // ATLS class IV past 40% loss (research df-and-atls) puts the lethal fraction at 0.5 (play-tuned); regrowth is RimWorld's 0.333 per slow day.
-            return new PhysiologyPlan(parts, afflictions, new[] { bloodLoss, hypoxia }, new BloodDef(0.005, 0.5, 0.333 / Day),
+            return new PhysiologyPlan(parts, afflictions, new[] { bloodLoss, hypoxia, painShock }, new BloodDef(0.005, 0.5, 0.333 / Day),
                 new RespirationDef(
                     1.0, 0.002, 0.5, 4.0, 9.5,
                     // CO2 (placeholders, the readings are the real Actor smothered: struggle takes over at 0.1 s, out 81.6 s, dead 154.3 s; calm breath-hold gasps at 60.1 s). Rise 1/300 per second of
@@ -116,7 +131,7 @@ namespace Lodur
                 // The airway (placeholders). Capacity 150 mL is 2 mL/kg at 75 kg (an upper-airway and bronchial volume, the lung's own is far larger: the airway fills before the lung); it holds the breath from 15.6 mL
                 // of liquid at the openings (a mouthful, a tenth of the capacity). A free breath draws the liquid at the airway in at 1 per second, an awake cough clears 0.3 per second of what is there (a continuous airway bleed at the knife's severity must beat the cough, or the front of the throat bleeds him out instead of drowning him) and fails below 0.3
                 // consciousness, and the airway drains at 0.1 per second once the lowest rim of an opening lies 5 cm below the deepest sump (a true side pose, drop 0.025 m the mouth's half-width, halves it; side-lying falls measure a median 0.043 m, upright -0.047 m, so he drains nothing standing). Liquid and pooled liquid count alike.
-                new AirwayDef(150e-6, 1.0, 1.0, 1.0, 15.6e-6, 0.3, new[] { (0.3, 0.0), (0.6, 1.0) }, 0.1, 0.05), 64);
+                new AirwayDef(150e-6, 1.0, 1.0, 1.0, 15.6e-6, 0.3, new[] { (0.3, 0.0), (0.6, 1.0) }, 0.1, 0.05), 256);
         }
     }
 }
