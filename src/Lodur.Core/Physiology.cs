@@ -28,9 +28,9 @@ namespace Lodur
     /// <summary>
     /// What the stepping Actor reports each step. Arousal is the sensory load carried over time and Effort the mean strength the muscles actually applied last tick,
     /// after each joint's motor ceiling (the Actor reports it so, not what the behaviour asked), each in [0, 1]. BreathHeld is whether the breath is held this step
-    /// (decided by the Actor on the tick before); Airway is what the caller finds at the airway. The default is rest, breathing freely, nothing at the airway.
+    /// (decided by the Actor on the tick before); Airway is what the caller finds at the airway; Pain is acute pain from the drive in [0, 1]. The default is rest, breathing freely, nothing at the airway, no acute pain.
     /// </summary>
-    public readonly record struct PhysiologyInput(double Arousal, double Effort, bool BreathHeld = false, AirwaySample Airway = default);
+    public readonly record struct PhysiologyInput(double Arousal, double Effort, bool BreathHeld = false, AirwaySample Airway = default, double Pain = 0.0);
 
     /// <summary>
     /// The body's physiology: tissue integrity, bound afflictions, blood and its oxygen, the capacities they fold into, the motor ceiling and death.
@@ -62,6 +62,18 @@ namespace Lodur
         private readonly double[] _slotSeverity;
         private readonly double[] _slotAge;
         private readonly double[] _bleed;               // per part, m^3/s, through the surface
+        private readonly double[] _severThreshold;      // per part
+        private readonly bool[] _severKills;            // per part
+        private readonly double[] _stumpBleed;          // per part
+        private readonly double[] _stumpPain;           // per part
+        private readonly double[] _severLoad;           // per part, scratch rebuilt each step
+        private readonly bool[] _partSevered;           // per part
+        private readonly bool[] _jointSevered;          // per joint
+        private readonly int[] _parentJoint;            // per part, -1 for root
+        private readonly int[] _pendingSevered;         // pending severed joint indices
+        private int _pendingSeveredCount;
+        private readonly double[] _tissuePainNum;       // per flattened tissue, scratch rebuilt each step
+        private double _pain;
         private readonly double _bloodGain;
         private double _airwayBleed;                    // m^3/s into the airway
         private readonly double[] _motor;               // per joint
@@ -120,10 +132,28 @@ namespace Lodur
             _tissues = new TissueDef[total];
             _injury = new double[total];
             _integrity = new double[total];
+            _tissuePainNum = new double[total];
             _motorWeight = new double[parts];
+            _severThreshold = new double[parts];
+            _severKills = new bool[parts];
+            _stumpBleed = new double[parts];
+            _stumpPain = new double[parts];
+            _severLoad = new double[parts];
+            _partSevered = new bool[parts];
+            _parentJoint = new int[parts];
+            for (var p = 0; p < parts; p++) _parentJoint[p] = -1;
+            for (var j = 0; j < body.Joints.Count; j++) _parentJoint[body.Joints[j].Child] = j;
+            _jointSevered = new bool[body.Joints.Count];
+            _pendingSevered = new int[body.Joints.Count];
+
             for (var p = 0; p < parts; p++)
             {
-                var stack = plan.Parts[stackOf[p]].Tissues;
+                var partDef = plan.Parts[stackOf[p]];
+                _severThreshold[p] = partDef.SeverThreshold;
+                _severKills[p] = partDef.SeverKills;
+                _stumpBleed[p] = partDef.StumpBleedPerSecond;
+                _stumpPain[p] = partDef.StumpPain;
+                var stack = partDef.Tissues;
                 for (var l = 0; l < stack.Count; l++)
                 {
                     var t = stack[l];
@@ -227,7 +257,40 @@ namespace Lodur
         /// <summary>The blood bled into the airway in real m^3/s over the last Step that ran (same lifetime as <see cref="Bleed"/>); it enters the airway at the blood gain.</summary>
         public double AirwayBleed => _airwayBleed;
 
-        /// <summary>The ceiling on a joint's muscle strength, 0..1: its capacity times consciousness; 0 once dead.</summary>
+        /// <summary>Tissue and stump pain, 0..1; 0 once dead.</summary>
+        public double Pain => Dead ? 0.0 : _pain;
+
+        /// <summary>True once this body part has been severed (directly or via a severed ancestor).</summary>
+        public bool IsPartSevered(int part)
+        {
+            if ((uint)part >= (uint)_partSevered.Length) throw new ArgumentException("not a part.");
+            return _partSevered[part];
+        }
+
+        /// <summary>True once this joint's attaching cut/tear severed it (distal joints of a severed subtree remain unsevered).</summary>
+        public bool IsJointSevered(int joint)
+        {
+            if ((uint)joint >= (uint)_jointSevered.Length) throw new ArgumentException("not a joint.");
+            return _jointSevered[joint];
+        }
+
+        /// <summary>
+        /// Copies up to <paramref name="joints"/>.Length newly severed joint ordinals since the last drain, shifts any remainder down,
+        /// and returns the count copied. Allocates nothing and still drains after <see cref="Dead"/> becomes true.
+        /// </summary>
+        public int DrainSeveredJoints(Span<int> joints)
+        {
+            var count = _pendingSeveredCount;
+            if (count == 0 || joints.Length == 0) return 0;
+            var take = count < joints.Length ? count : joints.Length;
+            for (var i = 0; i < take; i++) joints[i] = _pendingSevered[i];
+            var rem = count - take;
+            for (var i = 0; i < rem; i++) _pendingSevered[i] = _pendingSevered[take + i];
+            _pendingSeveredCount = rem;
+            return take;
+        }
+
+        /// <summary>The ceiling on a joint's muscle strength, 0..1: its capacity times consciousness; 0 once dead or severed.</summary>
         public double MotorCeiling(int joint) => Dead ? 0.0 : _motor[joint];
 
         /// <summary>The layer of the part's stack with this label (the layer index <see cref="Afflict"/> and <see cref="Integrity"/> take).</summary>
@@ -322,6 +385,11 @@ namespace Lodur
                 throw new ArgumentException("the input's arousal and effort must be finite and in [0, 1].");
             }
 
+            if (!(input.Pain >= 0.0 && input.Pain <= 1.0))
+            {
+                throw new ArgumentException("the input's pain must be finite and in [0, 1].");
+            }
+
             var air = input.Airway;
             if (!(air.Live >= 0.0 && air.Live < double.PositiveInfinity && air.Pooled >= 0.0 && air.Pooled < double.PositiveInfinity && air.Drop >= 0.0 && air.Drop < double.PositiveInfinity))
             {
@@ -352,6 +420,40 @@ namespace Lodur
                 if (_slotSeverity[s] <= 0.0) _slotDef[s] = -1;
             }
 
+            // 1b. Single sever rule: raw summed severity of live Severs afflictions per unsevered part, propagated parent-before-child.
+            Array.Clear(_severLoad, 0, _severLoad.Length);
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] >= 0 && _defs[_slotDef[s]].Severs && !_partSevered[_slotPart[s]])
+                {
+                    _severLoad[_slotPart[s]] += _slotSeverity[s];
+                }
+            }
+
+            if (!_partSevered[0] && _severLoad[0] >= _severThreshold[0])
+            {
+                _partSevered[0] = true;
+            }
+
+            for (var p = 1; p < _partSevered.Length; p++)
+            {
+                if (_partSevered[p]) continue;
+                if (_partSevered[_body.ParentOf(p)])
+                {
+                    _partSevered[p] = true;
+                }
+                else if (_severLoad[p] >= _severThreshold[p])
+                {
+                    _partSevered[p] = true;
+                    var pj = _parentJoint[p];
+                    if (pj >= 0 && !_jointSevered[pj])
+                    {
+                        _jointSevered[pj] = true;
+                        _pendingSevered[_pendingSeveredCount++] = pj;
+                    }
+                }
+            }
+
             // 2. Integrity from the severities of the Injures afflictions.
             Array.Clear(_injury, 0, _injury.Length);
             for (var s = 0; s < _slotDef.Length; s++)
@@ -361,26 +463,78 @@ namespace Lodur
 
             for (var i = 0; i < _integrity.Length; i++) _integrity[i] = Clamp01(1.0 - _injury[i] / _tissues[i].Hp);
 
-            // 3. Capacities: the weighted mean integrity, then every effect's offsets, then its factors. The blood loss and brain oxygen they read are the values the step began with.
+            // 2b. Tissue and stump pain: living unsevered parts only; injuring pain is capped per tissue by HP lost via slot-order-independent weighted rate.
+            Array.Clear(_tissuePainNum, 0, _tissuePainNum.Length);
+            var pain = 0.0;
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] < 0) continue;
+                var part = _slotPart[s];
+                if (_partSevered[part]) continue;
+                var def = _defs[_slotDef[s]];
+                if (def.PainPerSeverity == 0.0) continue;
+                var add = _slotSeverity[s] * def.PainPerSeverity;
+                if (def.Injures) _tissuePainNum[_slotTissue[s]] += add;
+                else pain += add;
+            }
+
+            for (var p = 0; p < _partSevered.Length; p++)
+            {
+                if (_partSevered[p]) continue;
+                for (var i = _partStart[p]; i < _partStart[p + 1]; i++)
+                {
+                    var inj = _injury[i];
+                    if (inj > 0.0 && _tissuePainNum[i] > 0.0)
+                    {
+                        pain += Math.Min(inj, _tissues[i].Hp) * (_tissuePainNum[i] / inj);
+                    }
+                }
+            }
+
+            for (var j = 0; j < _jointSevered.Length; j++)
+            {
+                if (_jointSevered[j] && !_partSevered[_body.Joints[j].Parent])
+                {
+                    pain += _stumpPain[_body.Joints[j].Child];
+                }
+            }
+
+            _pain = Clamp01(pain);
+
+            // 3. Capacities: the weighted mean integrity, then every effect's offsets, then its factors. The blood loss, brain oxygen and pain they read are the values as the step evaluates.
             _drivers[(int)EffectDriver.BloodLoss] = BloodLoss;
             _drivers[(int)EffectDriver.BrainOxygen] = _brainOxygen;
+            _drivers[(int)EffectDriver.Pain] = Math.Max(input.Pain, _pain);
             _consciousness = Capacity(EffectTarget.Consciousness);
             _pumping = Capacity(EffectTarget.BloodPumping);
             _breathing = Capacity(EffectTarget.Breathing);
 
             // 4. Bleeding: each affliction's bleed effects, through its tissue's vascularity and the pumping; the tissue's airway share enters the airway, the rest leaves through the part's surface.
+            // Severed distal parts stop bleeding organism blood; each severed joint whose parent stays attached adds its stump bleed to that parent.
             Array.Clear(_bleed, 0, _bleed.Length);
             var totalBleed = 0.0;
             var internalBleed = 0.0;
             for (var s = 0; s < _slotDef.Length; s++)
             {
                 if (_slotDef[s] < 0) continue;
+                var part = _slotPart[s];
+                if (_partSevered[part]) continue;
                 double offset = 0.0, factor = 1.0;
                 Fold(_defs[_slotDef[s]].Effects, EffectTarget.Bleed, _slotSeverity[s], _slotAge[s], ref offset, ref factor);
                 var tissue = _tissues[_slotTissue[s]];
                 var rate = Math.Max(0.0, offset * factor) * tissue.Vascularity * _pumping;
-                _bleed[_slotPart[s]] += rate * (1.0 - tissue.AirwayShare);
+                _bleed[part] += rate * (1.0 - tissue.AirwayShare);
                 internalBleed += rate * tissue.AirwayShare;
+                totalBleed += rate;
+            }
+
+            for (var j = 0; j < _jointSevered.Length; j++)
+            {
+                if (!_jointSevered[j]) continue;
+                var parent = _body.Joints[j].Parent;
+                if (_partSevered[parent]) continue;
+                var rate = _stumpBleed[_body.Joints[j].Child] * _pumping;
+                _bleed[parent] += rate;
                 totalBleed += rate;
             }
 
@@ -435,10 +589,16 @@ namespace Lodur
             _urge = Math.Max(Effect.EvalCurve(r.UrgeByCarbonDioxide, _carbonDioxide), Effect.EvalCurve(r.UrgeByVentilationDeficit, deficit));
             _brainOxygen = Clamp01(_brainOxygen + (_pumping * _bloodOxygen - _brainOxygen) * (1.0 - Math.Exp(-dt / r.BrainSeconds)));
 
-            // 7. Motor ceilings: the child part's motor-weighted integrity, folded with its live afflictions' motor effects, times consciousness.
+            // 7. Motor ceilings: the child part's motor-weighted integrity, folded with its live afflictions' motor effects, times consciousness (0 on severed joints/distal parts).
             for (var j = 0; j < _motor.Length; j++)
             {
                 var part = _body.Joints[j].Child;
+                if (_jointSevered[j] || _partSevered[part])
+                {
+                    _motor[j] = 0.0;
+                    continue;
+                }
+
                 var mean = 0.0;
                 for (var i = _partStart[part]; i < _partStart[part + 1]; i++)
                 {
@@ -460,6 +620,11 @@ namespace Lodur
 
             // 8. Death, once, for every cause; the first rule that holds names it.
             var cause = DeathCause.None;
+            for (var p = 0; p < _partSevered.Length && cause == DeathCause.None; p++)
+            {
+                if (_partSevered[p] && _severKills[p]) cause = DeathCause.VitalTissue;
+            }
+
             for (var i = 0; i < _tissues.Length && cause == DeathCause.None; i++)
             {
                 if (_tissues[i].Vital && _integrity[i] <= 0.0) cause = DeathCause.VitalTissue;
