@@ -8,13 +8,25 @@ public sealed class ActorPhysiologyTests
 {
     private static readonly float[] NoPoint = { 0f };
 
-    private static Brain HoldBrain() => new()
+    private static Brain HoldBrain(int joints = 2)
     {
-        Goals = new[] { new GoalSpec { Id = "g", Behaviour = new PoseBehaviour { Keys = new[] { PainBoxBrain.Hold }, FlinchPose = PainBoxBrain.Withdraw, Hold = new HoldParameters { HoldStrength = 0.7f } } } },
-    };
+        if (joints == 2)
+        {
+            return new()
+            {
+                Goals = new[] { new GoalSpec { Id = "g", Behaviour = new PoseBehaviour { Keys = new[] { PainBoxBrain.Hold }, FlinchPose = PainBoxBrain.Withdraw, Hold = new HoldParameters { HoldStrength = 0.7f } } } },
+            };
+        }
+
+        var id = Enumerable.Repeat(Quat.Identity, joints).ToArray();
+        return new()
+        {
+            Goals = new[] { new GoalSpec { Id = "g", Behaviour = new PoseBehaviour { Keys = new[] { id }, FlinchPose = id, Hold = new HoldParameters { HoldStrength = 0.7f } } } },
+        };
+    }
 
     private static Actor Make(Physiology? physiology, DriveParameters? drive = null) =>
-        new(0.01, 1, new NerveParameters(), new WithdrawalParameters(), drive ?? new DriveParameters(), HoldBrain(), physiology: physiology);
+        new(0.01, 1, new NerveParameters(), new WithdrawalParameters(), drive ?? new DriveParameters(), HoldBrain(physiology?.JointCount ?? 2), physiology: physiology);
 
     private static TickEvents Tick(Actor a, double intensity, float[] strengths, Quat[] targets)
     {
@@ -268,5 +280,173 @@ public sealed class ActorPhysiologyTests
         Assert.False(p.Dead);
         Assert.Equal(8, Live(p));
         Assert.True(p.Bleed(0) > 0.0 && p.Bleed(1) > 0.0);
+    }
+
+    [Fact]
+    public void DriveState_Pain_combines_acute_and_tissue_pain_and_DriveQuantity_TissuePain_drives_Brain()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var lowerArm = body.PartIndex("LowerArm", Side.Left);
+        var cut = plan.AfflictionIndex("Cut");
+        Assert.True(p.Afflict(cut, lowerArm, new[] { p.TissueIndex(lowerArm, "Skin"), p.TissueIndex(lowerArm, "Fat"), p.TissueIndex(lowerArm, "Muscle") }, 20.0));
+
+        var id = Enumerable.Repeat(Quat.Identity, body.Joints.Count).ToArray();
+        var brain = new Brain
+        {
+            Goals = new[]
+            {
+                new GoalSpec { Id = "hold", Priority = 0.0, Behaviour = new PoseBehaviour { Keys = new[] { id }, FlinchPose = id, Hold = new HoldParameters { HoldStrength = 0.7f } } },
+                new GoalSpec { Id = "tissue", Priority = 1.0, When = new[] { new Condition(DriveQuantity.TissuePain, ConditionOp.AtLeast, 0.40) }, Behaviour = new PoseBehaviour { Keys = new[] { id }, FlinchPose = id } },
+            },
+        };
+
+        var a = new Actor(0.01, 1, new NerveParameters(), new WithdrawalParameters(), new DriveParameters(), brain, physiology: p);
+        var s = new float[body.Joints.Count];
+        var q = new Quat[body.Joints.Count];
+        var box = new[] { new BoxStimulus(0f, 0f, 0f, 1f, 1f, 1f) { Intensity = 0.8 } };
+
+        for (var i = 0; i < 30; i++) a.Tick(NoPoint, NoPoint, NoPoint, box, s, q);
+        Assert.Equal(p.Pain, a.Drive.TissuePain);
+        Assert.True(a.Drive.TissuePain > 0.44);
+        Assert.True(a.Drive.AcutePain > 0.0);
+        Assert.Equal(a.Drive.AcutePain + a.Drive.TissuePain * (1.0 - a.Drive.AcutePain), a.Drive.Pain, 12);
+        Assert.Equal(1, a.GoalIndex); // switched on DriveQuantity.TissuePain
+
+        // Acute pain alone (without tissue pain) must not trigger a DriveQuantity.TissuePain condition.
+        var plain = new Actor(0.01, 1, new NerveParameters(), new WithdrawalParameters(), new DriveParameters(), brain, physiology: new Physiology(body, plan, 20.0));
+        for (var i = 0; i < 200; i++) plain.Tick(NoPoint, NoPoint, NoPoint, box, s, q);
+        Assert.True(plain.Drive.Pain > 0.5);
+        Assert.Equal(0.0, plain.Drive.TissuePain);
+        Assert.Equal(0, plain.GoalIndex);
+    }
+
+    [Fact]
+    public void Actor_passes_AcutePain_to_Physiology_without_one_tick_echo_on_sever_or_heal()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var lowerArm = body.PartIndex("LowerArm", Side.Left);
+        var upperArm = body.PartIndex("UpperArm", Side.Left);
+        var cut = plan.AfflictionIndex("Cut");
+        var bruise = plan.AfflictionIndex("Bruise");
+
+        // Push tissue pain into painShock (>= 0.96 -> Consciousness 0.08) without acute stimulus.
+        Assert.True(p.Afflict(cut, lowerArm, new[] { p.TissueIndex(lowerArm, "Skin"), p.TissueIndex(lowerArm, "Fat"), p.TissueIndex(lowerArm, "Muscle") }, 20.0));
+        Assert.True(p.Afflict(cut, upperArm, new[] { p.TissueIndex(upperArm, "Skin"), p.TissueIndex(upperArm, "Fat"), p.TissueIndex(upperArm, "Muscle") }, 20.0));
+        Assert.True(p.Afflict(bruise, upperArm, p.TissueIndex(upperArm, "Humerus"), 10.0));
+
+        var a = Make(p);
+        var s = new float[body.Joints.Count];
+        var q = new Quat[body.Joints.Count];
+        Tick(a, 0.0, s, q);
+        Assert.True(a.Drive.TissuePain >= 0.96);
+        Assert.Equal(0.08, a.Drive.Consciousness, 12);
+
+        // Sever Elbow on this tick: LowerArm's cuts drop to LowerArm.StumpPain (0.35), bringing total tissue pain < 0.94.
+        // If Actor echoed combined Drive.Pain instead of AcutePain, Consciousness would stay stuck at 0.08 for 1 extra tick.
+        Assert.True(p.Afflict(cut, lowerArm, new[] { p.TissueIndex(lowerArm, "Skin"), p.TissueIndex(lowerArm, "Fat"), p.TissueIndex(lowerArm, "Muscle") }, 60.0));
+        Assert.True(p.Afflict(cut, lowerArm, new[] { p.TissueIndex(lowerArm, "Skin"), p.TissueIndex(lowerArm, "Fat"), p.TissueIndex(lowerArm, "Muscle") }, 60.0));
+        Tick(a, 0.0, s, q);
+        Assert.True(p.IsPartSevered(lowerArm));
+        Assert.True(p.Pain < 0.94, $"expected total pain below 0.94 after sever, got {p.Pain}");
+        Assert.Equal(p.Pain, a.Drive.Pain, 12);
+        Assert.True(a.Drive.Consciousness > 0.5, $"1-tick echo held Consciousness down at {a.Drive.Consciousness}");
+
+        // Also check heal: a high-pain non-severing acute affliction healing to 0 drops Pain and restores Consciousness on the exact healing tick.
+        var hBody = Body3();
+        var hPlan = new PhysiologyPlan(
+            new[]
+            {
+                new PartTissuesDef("Root", Side.Center, new[] { new TissueDef("brain", 10, 1, Consciousness: 1) }),
+                new PartTissuesDef("A", Side.Center, new[] { new TissueDef("muscle", 10, 1, Motor: 1) }),
+                new PartTissuesDef("B", Side.Center, new[] { new TissueDef("muscle", 10, 1, Motor: 1) }),
+            },
+            new[] { new AfflictionDef("Sting", PhysiologyClock.Acute, -100.0, false, Array.Empty<Effect>()) { PainPerSeverity = 1.0 } },
+            new[] { new Effect(EffectTarget.Consciousness, EffectOp.Factor, EffectDriver.Pain, new[] { (0.10, 1.0), (0.94, 0.85), (0.96, 0.08), (1.0, 0.08) }) },
+            DefaultBlood, DefaultRespiration, InertAirway, 4);
+        var hp = new Physiology(hBody, hPlan, 20.0);
+        Assert.True(hp.Afflict(0, 1, 0, 1.98));
+        var ha = Make(hp);
+        var hs = new float[2];
+        var hq = new Quat[2];
+        Tick(ha, 0.0, hs, hq);
+        Assert.Equal(0.08, ha.Drive.Consciousness, 12);
+        Tick(ha, 0.0, hs, hq);
+        Assert.Equal(0.0, hp.Pain);
+        Assert.Equal(0.0, ha.Drive.Pain);
+        Assert.Equal(1.0, ha.Drive.Consciousness);
+    }
+
+    [Fact]
+    public void Pain_shock_KO_drops_Will_and_Consciousness_to_floor_without_death()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var cut = plan.AfflictionIndex("Cut");
+        var bruise = plan.AfflictionIndex("Bruise");
+
+        // Wounds below sever thresholds across limbs totaling > 0.96 pain.
+        foreach (var side in new[] { Side.Left, Side.Right })
+        {
+            var upperArm = body.PartIndex("UpperArm", side);
+            var thigh = body.PartIndex("Thigh", side);
+            Assert.True(p.Afflict(cut, upperArm, new[] { p.TissueIndex(upperArm, "Skin"), p.TissueIndex(upperArm, "Fat"), p.TissueIndex(upperArm, "Muscle") }, 20.0));
+            Assert.True(p.Afflict(bruise, thigh, p.TissueIndex(thigh, "Muscle"), 20.0));
+        }
+
+        var a = Make(p);
+        var s = new float[body.Joints.Count];
+        var q = new Quat[body.Joints.Count];
+        var ev = Tick(a, 0.0, s, q);
+        Assert.Equal(TickEvents.None, ev & TickEvents.Died);
+        Assert.False(p.Dead);
+        Assert.True(p.Pain >= 0.96);
+        Assert.Equal(0.08, a.Drive.Consciousness, 12);
+        Assert.True(a.Drive.Will <= 0.08);
+    }
+
+    [Fact]
+    public void Humanoid_256_slot_tick_with_pain_and_severing_allocates_nothing()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        Assert.Equal(256, plan.AfflictionSlots);
+        var p = new Physiology(body, plan, 20.0);
+        var lowerL = body.PartIndex("LowerArm", Side.Left);
+        var upperR = body.PartIndex("UpperArm", Side.Right);
+        var cut = plan.AfflictionIndex("Cut");
+        var bruise = plan.AfflictionIndex("Bruise");
+
+        // Sever Left Elbow and keep active Cut + Bruise + Concussion on living parts.
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(p.Afflict(cut, lowerL, new[] { p.TissueIndex(lowerL, "Skin"), p.TissueIndex(lowerL, "Fat"), p.TissueIndex(lowerL, "Muscle") }, 20.0));
+        }
+        Assert.True(p.Afflict(cut, upperR, p.TissueIndex(upperR, "Skin"), 5.0));
+        Assert.True(p.Afflict(bruise, upperR, p.TissueIndex(upperR, "Muscle"), 10.0));
+        var head = body.PartIndex("Head");
+        Assert.True(p.Afflict(plan.AfflictionIndex("Concussion"), head, p.TissueIndex(head, "Brain"), 100.0));
+
+        var a = Make(p);
+        var s = new float[body.Joints.Count];
+        var q = new Quat[body.Joints.Count];
+        var box = new[] { new BoxStimulus(0f, 0f, 0f, 1f, 1f, 1f) { Intensity = 0.5 } };
+        Span<int> drained = stackalloc int[body.Joints.Count];
+
+        // Warm up JIT and drain Elbow once severed on the first tick.
+        for (var i = 0; i < 2000; i++)
+        {
+            a.Tick(NoPoint, NoPoint, NoPoint, box, s, q);
+            p.DrainSeveredJoints(drained);
+        }
+
+        Assert.True(p.IsJointSevered(body.JointIndex("Elbow", Side.Left)));
+        Assert.True(p.Pain > 0.35);
+        Assert.False(p.Dead);
+        Assert.Equal(0L, AllocatedByTicking(a, box, s, q, 10000));
     }
 }

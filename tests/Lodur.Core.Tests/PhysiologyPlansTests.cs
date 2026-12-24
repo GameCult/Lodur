@@ -115,10 +115,16 @@ public sealed class PhysiologyPlansTests
     [Fact]
     public void Blood_loss_stages_drop_consciousness_by_the_ruled_steps()
     {
-        var p = Spawn();
+        var h = PhysiologyPlans.Humanoid();
+        var cutDef = h.Afflictions[Cut];
+        var bleeder = new AfflictionDef("Bleeder", PhysiologyClock.Acute, 0.0, false, cutDef.Effects);
+        var defs = new List<AfflictionDef>(h.Afflictions) { bleeder };
+        var plan = new PhysiologyPlan(h.Parts, defs, h.OrganismEffects, h.Blood, h.Respiration, h.Airway, h.AfflictionSlots);
+        var p = new Physiology(Body, plan, 20);
         var torso = Body.PartIndex("Torso");
         var muscle = p.TissueIndex(torso, "Muscle");
-        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(Cut, torso, muscle, 100));   // 3 x 100 HP of cut: a wound far past the muscle's 40
+        var bleederId = plan.AfflictionIndex("Bleeder");
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(bleederId, torso, muscle, 100));   // painless non-severing bleed: isolates blood-loss stage offsets from Cut pain and Torso.SeverThreshold
 
         void ReachAndRead(double loss, double expected)
         {

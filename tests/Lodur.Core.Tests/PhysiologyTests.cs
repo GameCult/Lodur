@@ -713,4 +713,289 @@ public sealed class PhysiologyTests
         Assert.True(a.BloodVolume < 1.0 && !a.Dead);
         Assert.True(a.Consciousness > 0.9);
     }
+
+    // Pain, pain-shock/concussion, and severing.
+
+    [Fact]
+    public void Pain_input_validation_rejects_out_of_range_and_non_finite_before_mutating_state()
+    {
+        var p = Make();
+        Assert.True(p.Afflict(Af("Bleeder"), 1, 0, 1.0));
+        foreach (var bad in new[] { -0.01, 1.01, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            Assert.Throws<ArgumentException>(() => p.Step(0.01, new PhysiologyInput(0.0, 0.0, Pain: bad)));
+        }
+
+        Assert.Equal(0.0, p.SlotAge(0));
+        Assert.Equal(0.005, p.BloodVolume);
+
+        // Also validated when Dead.
+        Assert.True(p.Afflict(Af("Lesion"), 0, Heart, 10.0));
+        p.Step(0.01);
+        Assert.True(p.Dead);
+        Assert.Throws<ArgumentException>(() => p.Step(0.01, new PhysiologyInput(0.0, 0.0, Pain: double.NaN)));
+        Assert.Throws<ArgumentException>(() => p.Step(0.01, new PhysiologyInput(0.0, 0.0, Pain: 1.5)));
+    }
+
+    [Fact]
+    public void Plan_validation_rejects_invalid_pain_and_sever_properties()
+    {
+        var brain = new TissueDef("brain", 10, 1, Consciousness: 1, Motor: 1);
+        var a = new AfflictionDef("a", PhysiologyClock.Acute, 0, true, Array.Empty<Effect>());
+        PhysiologyPlan BuildPlan(PartTissuesDef? part = null, AfflictionDef? aff = null) =>
+            new(new[] { part ?? new PartTissuesDef("A", Side.Center, new[] { brain }) },
+                new[] { aff ?? a }, Array.Empty<Effect>(), DefaultBlood, DefaultRespiration, InertAirway, 4);
+
+        var okPart = new PartTissuesDef("A", Side.Center, new[] { brain });
+        BuildPlan(part: okPart with { SeverThreshold = double.PositiveInfinity, StumpBleedPerSecond = 0.0, StumpPain = 0.0 });
+        BuildPlan(part: okPart with { SeverThreshold = 1.0, StumpBleedPerSecond = 1e-4, StumpPain = 1.0 });
+
+        foreach (var badThresh in new[] { 0.0, -1.0, double.NaN, double.NegativeInfinity })
+        {
+            Assert.Throws<ArgumentException>(() => BuildPlan(part: okPart with { SeverThreshold = badThresh }));
+        }
+
+        foreach (var badBleed in new[] { -1e-6, double.NaN, double.PositiveInfinity })
+        {
+            Assert.Throws<ArgumentException>(() => BuildPlan(part: okPart with { StumpBleedPerSecond = badBleed }));
+        }
+
+        foreach (var badStumpPain in new[] { -0.01, 1.01, double.NaN, double.PositiveInfinity })
+        {
+            Assert.Throws<ArgumentException>(() => BuildPlan(part: okPart with { StumpPain = badStumpPain }));
+        }
+
+        foreach (var badPainPerSev in new[] { -0.01, double.NaN, double.PositiveInfinity })
+        {
+            Assert.Throws<ArgumentException>(() => BuildPlan(aff: a with { PainPerSeverity = badPainPerSev }));
+        }
+
+        BuildPlan(aff: a with { PainPerSeverity = 0.0 });
+    }
+
+    [Fact]
+    public void Throat_cut_gives_exact_tissue_pain_and_stays_below_head_sever_threshold()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var head = body.PartIndex("Head");
+        var neck = body.JointIndex("Neck");
+        var cut = plan.AfflictionIndex("Cut");
+
+        Assert.True(p.Afflict(cut, head, new[] { p.TissueIndex(head, "Skin"), p.TissueIndex(head, "Fat"), p.TissueIndex(head, "Larynx") }, 20.0));
+        p.Step(0.0);
+
+        Assert.Equal(0.25, p.Pain, 12);
+        Assert.False(p.IsPartSevered(head));
+        Assert.False(p.IsJointSevered(neck));
+        Span<int> drained = stackalloc int[body.Joints.Count];
+        Assert.Equal(0, p.DrainSeveredJoints(drained));
+    }
+
+    [Fact]
+    public void LowerArm_three_cuts_sever_elbow_leave_distal_joints_intact_zero_motor_and_shift_bleed_and_pain_until_shoulder_severs()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var upperArm = body.PartIndex("UpperArm", Side.Left);
+        var lowerArm = body.PartIndex("LowerArm", Side.Left);
+        var palm = body.PartIndex("Palm", Side.Left);
+        var thumb = body.PartIndex("Thumb", Side.Left);
+        var fingers = body.PartIndex("Fingers", Side.Left);
+        var torso = body.PartIndex("Torso");
+
+        var shoulder = body.JointIndex("Shoulder", Side.Left);
+        var elbow = body.JointIndex("Elbow", Side.Left);
+        var wrist = body.JointIndex("Wrist", Side.Left);
+        var thumbJ = body.JointIndex("Thumb", Side.Left);
+        var fingersJ = body.JointIndex("Fingers", Side.Left);
+        var cut = plan.AfflictionIndex("Cut");
+
+        int[] ArmLayers(int part) => new[] { p.TissueIndex(part, "Skin"), p.TissueIndex(part, "Fat"), p.TissueIndex(part, "Muscle") };
+
+        // 1st cut: 3 x 20 = 60 load (< 140), HP lost = 8 + 8 + 20 = 36 => 36 * 0.0125 = 0.45 pain.
+        Assert.True(p.Afflict(cut, lowerArm, ArmLayers(lowerArm), 20.0));
+        p.Step(0.0);
+        Assert.Equal(0.45, p.Pain, 12);
+        Assert.False(p.IsPartSevered(lowerArm));
+        Assert.False(p.IsJointSevered(elbow));
+
+        // 2nd cut: 120 load (< 140).
+        Assert.True(p.Afflict(cut, lowerArm, ArmLayers(lowerArm), 20.0));
+        p.Step(0.0);
+        Assert.False(p.IsPartSevered(lowerArm));
+        Assert.False(p.IsJointSevered(elbow));
+
+        // 3rd cut: 180 >= 140 -> severs Elbow; distal subtree severed without severing Wrist/Thumb/Fingers joints.
+        Assert.True(p.Afflict(cut, lowerArm, ArmLayers(lowerArm), 20.0));
+        p.Step(0.01);
+        Assert.True(p.IsPartSevered(lowerArm));
+        Assert.True(p.IsPartSevered(palm));
+        Assert.True(p.IsPartSevered(thumb));
+        Assert.True(p.IsPartSevered(fingers));
+        Assert.True(p.IsJointSevered(elbow));
+        Assert.False(p.IsJointSevered(wrist));
+        Assert.False(p.IsJointSevered(thumbJ));
+        Assert.False(p.IsJointSevered(fingersJ));
+
+        Assert.Equal(0.0, p.MotorCeiling(elbow));
+        Assert.Equal(0.0, p.MotorCeiling(wrist));
+        Assert.Equal(0.0, p.MotorCeiling(thumbJ));
+        Assert.Equal(0.0, p.MotorCeiling(fingersJ));
+        Assert.True(p.MotorCeiling(shoulder) > 0.0);
+
+        Assert.Equal(0.0, p.Bleed(lowerArm));
+        Assert.Equal(4.0e-5 * p.BloodPumping, p.Bleed(upperArm), 12);
+        Assert.Equal(0.35, p.Pain, 12); // LowerArm.StumpPain on unsevered UpperArm; detached LowerArm cuts stop hurting
+
+        Span<int> drained = stackalloc int[body.Joints.Count];
+        Assert.Equal(1, p.DrainSeveredJoints(drained));
+        Assert.Equal(elbow, drained[0]);
+        Assert.Equal(0, p.DrainSeveredJoints(drained));
+
+        // Now sever UpperArm (3 x 3 x 20 = 180 >= 160): silences Elbow's stump bleed & pain on UpperArm; Torso gets UpperArm's stump bleed & pain.
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(cut, upperArm, ArmLayers(upperArm), 20.0));
+        p.Step(0.01);
+        Assert.True(p.IsPartSevered(upperArm));
+        Assert.True(p.IsJointSevered(shoulder));
+        Assert.True(p.IsJointSevered(elbow));
+        Assert.False(p.IsJointSevered(wrist));
+        Assert.Equal(0.0, p.MotorCeiling(shoulder));
+        Assert.Equal(0.0, p.Bleed(upperArm));
+        Assert.Equal(6.0e-5 * p.BloodPumping, p.Bleed(torso), 12);
+        Assert.Equal(0.45, p.Pain, 12);
+        Assert.Equal(1, p.DrainSeveredJoints(drained));
+        Assert.Equal(shoulder, drained[0]);
+    }
+
+    [Fact]
+    public void Head_sever_kills_with_VitalTissue_and_DrainSeveredJoints_works_after_death()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var head = body.PartIndex("Head");
+        var neck = body.JointIndex("Neck");
+        var cut = plan.AfflictionIndex("Cut");
+        var layers = new[] { p.TissueIndex(head, "Skin"), p.TissueIndex(head, "Fat"), p.TissueIndex(head, "Muscle") };
+
+        for (var i = 0; i < 3; i++) Assert.True(p.Afflict(cut, head, layers, 21.0));
+        p.Step(0.01);
+
+        Assert.True(p.Dead);
+        Assert.Equal(DeathCause.VitalTissue, p.Cause);
+        Assert.Equal(0.0, p.Pain);
+        Assert.True(p.IsPartSevered(head));
+        Assert.True(p.IsJointSevered(neck));
+
+        Span<int> drained = stackalloc int[body.Joints.Count];
+        Assert.Equal(1, p.DrainSeveredJoints(drained));
+        Assert.Equal(neck, drained[0]);
+        Assert.Equal(0, p.DrainSeveredJoints(drained));
+    }
+
+    [Fact]
+    public void Concussion_and_painShock_are_multiplicative_and_strictly_positive()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var head = body.PartIndex("Head");
+        var concussion = plan.AfflictionIndex("Concussion");
+
+        var p1 = new Physiology(body, plan, 20.0);
+        Assert.True(p1.Afflict(concussion, head, p1.TissueIndex(head, "Brain"), 2.0));
+        p1.Step(0.0);
+        Assert.False(p1.Dead);
+        Assert.Equal(0.08, p1.Consciousness, 12);
+
+        p1.Step(0.0, new PhysiologyInput(0.0, 0.0, Pain: 1.0));
+        Assert.False(p1.Dead);
+        Assert.Equal(0.08 * 0.08, p1.Consciousness, 12);
+
+        var p2 = new Physiology(body, plan, 20.0);
+        p2.Step(0.0, new PhysiologyInput(0.0, 0.0, Pain: 1.0));
+        Assert.False(p2.Dead);
+        Assert.Equal(0.08, p2.Consciousness, 12);
+
+        var p256 = new Physiology(body, plan, 20.0);
+        var brainLayer = p256.TissueIndex(head, "Brain");
+        for (var i = 0; i < plan.AfflictionSlots; i++) Assert.True(p256.Afflict(concussion, head, brainLayer, 2.0));
+        p256.Step(0.0);
+        Assert.False(p256.Dead);
+        Assert.True(p256.Consciousness > 0.0, $"256 stacked concussions hit 0: {p256.Consciousness}");
+    }
+
+    [Fact]
+    public void Wound_pain_caps_per_tissue_independently_of_slot_order_and_handles_non_injuring_pain()
+    {
+        var defs = new[]
+        {
+            new AfflictionDef("Cut", PhysiologyClock.Acute, 0.0, true, Array.Empty<Effect>()) { PainPerSeverity = 0.0125 },
+            new AfflictionDef("Bruise", PhysiologyClock.Acute, 0.0, true, Array.Empty<Effect>()) { PainPerSeverity = 0.008 },
+            new AfflictionDef("Ache", PhysiologyClock.Acute, 0.0, false, Array.Empty<Effect>()) { PainPerSeverity = 0.02 },
+        };
+        var root = new[] { new TissueDef("brain", 10, 1, Consciousness: 1), new TissueDef("muscle", 10, 1, Motor: 1) };
+        var limb = new[] { new TissueDef("muscle", 10, 1, Motor: 1) };
+        var plan = new PhysiologyPlan(
+            new[] { new PartTissuesDef("Root", Side.Center, root), new PartTissuesDef("A", Side.Center, limb), new PartTissuesDef("B", Side.Center, limb) },
+            defs, Array.Empty<Effect>(), DefaultBlood, DefaultRespiration, InertAirway, 8);
+
+        var a = new Physiology(Body3(), plan, 20.0);
+        Assert.True(a.Afflict(0, 1, 0, 20.0));
+        Assert.True(a.Afflict(1, 1, 0, 20.0));
+        a.Step(0.0);
+
+        var b = new Physiology(Body3(), plan, 20.0);
+        Assert.True(b.Afflict(1, 1, 0, 20.0));
+        Assert.True(b.Afflict(0, 1, 0, 20.0));
+        b.Step(0.0);
+
+        // 10 HP * (20*0.0125 + 20*0.008) / 40 = 0.1025 regardless of slot order.
+        Assert.Equal(0.1025, a.Pain, 12);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(a.Pain), BitConverter.DoubleToInt64Bits(b.Pain));
+
+        // Non-injuring pain is not capped by tissue HP, and total pain clamps to 1.0.
+        Assert.True(a.Afflict(2, 1, 0, 20.0));
+        a.Step(0.0);
+        Assert.Equal(0.1025 + 0.40, a.Pain, 12);
+        Assert.True(a.Afflict(2, 1, 0, 50.0));
+        a.Step(0.0);
+        Assert.Equal(1.0, a.Pain);
+    }
+
+    [Fact]
+    public void Partial_DrainSeveredJoints_shifts_remainder_and_validates_bounds()
+    {
+        var body = BodyPlans.Humanoid();
+        var plan = PhysiologyPlans.Humanoid();
+        var p = new Physiology(body, plan, 20.0);
+        var lowerL = body.PartIndex("LowerArm", Side.Left);
+        var lowerR = body.PartIndex("LowerArm", Side.Right);
+        var elbowL = body.JointIndex("Elbow", Side.Left);
+        var elbowR = body.JointIndex("Elbow", Side.Right);
+        var cut = plan.AfflictionIndex("Cut");
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(p.Afflict(cut, lowerL, new[] { p.TissueIndex(lowerL, "Skin"), p.TissueIndex(lowerL, "Fat"), p.TissueIndex(lowerL, "Muscle") }, 20.0));
+            Assert.True(p.Afflict(cut, lowerR, new[] { p.TissueIndex(lowerR, "Skin"), p.TissueIndex(lowerR, "Fat"), p.TissueIndex(lowerR, "Muscle") }, 20.0));
+        }
+
+        p.Step(0.01);
+        Assert.Equal(0, p.DrainSeveredJoints(Span<int>.Empty));
+
+        Span<int> one = stackalloc int[1];
+        Assert.Equal(1, p.DrainSeveredJoints(one));
+        Assert.Equal(elbowL, one[0]);
+        Assert.Equal(1, p.DrainSeveredJoints(one));
+        Assert.Equal(elbowR, one[0]);
+        Assert.Equal(0, p.DrainSeveredJoints(one));
+
+        Assert.Throws<ArgumentException>(() => p.IsPartSevered(-1));
+        Assert.Throws<ArgumentException>(() => p.IsPartSevered(body.Parts.Count));
+        Assert.Throws<ArgumentException>(() => p.IsJointSevered(-1));
+        Assert.Throws<ArgumentException>(() => p.IsJointSevered(body.Joints.Count));
+    }
 }

@@ -298,6 +298,7 @@ public sealed class BrainTests
         DriveQuantity.Resolve => d.Resolve,
         DriveQuantity.Breaks => d.Breaks,
         DriveQuantity.AirHunger => d.AirHunger,
+        DriveQuantity.TissuePain => d.TissuePain,
         _ => d.WillBroken ? 1.0 : 0.0,
     };
 

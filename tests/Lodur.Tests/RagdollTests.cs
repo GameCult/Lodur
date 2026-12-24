@@ -277,4 +277,212 @@ public sealed class RagdollTests
         Assert.Throws<ArgumentException>(() => r.Drive(new float[3], s.Target));
         Assert.Throws<ArgumentException>(() => r.Drive(s.Strength, new Quat[3]));
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static long AllocatedByDriving(Ragdoll r, float[] s, Quat[] q, int n)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < n; i++) r.Drive(s, q);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    [Fact]
+    public void JointHandle_carries_live_generation_and_SetJointThresholds_reports_overloads_without_severing()
+    {
+        using var s = new RagdollScenario(seed: 1);
+        var v = s.World.View;
+        for (var j = 0; j < s.Plan.Joints.Count; j++)
+        {
+            var handle = s.Ragdoll.JointHandle(j);
+            Assert.Equal(s.Ragdoll.JointLane(j), handle.Lane);
+            Assert.Equal(v.JointGeneration[handle.Lane], handle.Generation);
+            Assert.False(s.Ragdoll.IsSevered(j));
+        }
+
+        var elbow = s.Plan.JointIndex("Elbow", Side.Left);
+        var elbowHandle = s.Ragdoll.JointHandle(elbow);
+        s.Ragdoll.SetJointThresholds(elbow, 0.001f, 0.001f);
+        s.Target[elbow] = Quat.FromAxisAngle(0f, 0f, 1f, -0.8f);
+        s.Ragdoll.Drive(s.Strength, s.Target);
+        s.World.Step(RagdollScenario.Dt, 4);
+
+        var overloaded = false;
+        foreach (var o in s.World.Facts.Overloads)
+        {
+            if (o.JointLane == elbowHandle.Lane && o.JointGeneration == elbowHandle.Generation) overloaded = true;
+        }
+        Assert.True(overloaded, "SetJointThresholds did not emit an overload fact for the elbow");
+        Assert.False(s.Ragdoll.IsSevered(elbow));
+        Assert.NotEqual((uint)Box3DSoaJointKind.Removed, v.JointKind[elbowHandle.Lane]);
+    }
+
+    [Fact]
+    public void SeverJoint_is_idempotent_skips_SetJointThresholds_and_Drive_runs_120_ticks_with_zero_allocations()
+    {
+        using var s = new RagdollScenario(seed: 1);
+        var elbow = s.Plan.JointIndex("Elbow", Side.Left);
+        var lane = s.Ragdoll.JointLane(elbow);
+
+        Assert.True(s.Ragdoll.SeverJoint(elbow));
+        Assert.True(s.Ragdoll.IsSevered(elbow));
+        Assert.False(s.Ragdoll.SeverJoint(elbow)); // idempotent
+        s.Ragdoll.SetJointThresholds(elbow, 1f, 1f); // early return on severed joint
+
+        s.Run(1.0f); // 120 post-sever ticks, 0 throws
+        Assert.Equal(-1, s.World.View.JointBodyA[lane]);
+        Assert.Equal(-1, s.World.View.JointBodyB[lane]);
+
+        s.Ragdoll.Drive(s.Strength, s.Target); // warm
+        Assert.Equal(0L, AllocatedByDriving(s.Ragdoll, s.Strength, s.Target, 1000));
+    }
+
+    [Fact]
+    public void Gravity_feedforward_excludes_severed_distal_mass_and_handles_disconnected_touches()
+    {
+        // Part 1: UpperArm (Shoulder) feedforward excludes detached LowerArm+Hand mass when Elbow severs.
+        using (var s = new RagdollScenario(seed: 1))
+        {
+            var shoulder = s.Plan.JointIndex("Shoulder", Side.Left);
+            var elbow = s.Plan.JointIndex("Elbow", Side.Left);
+            var upperArm = s.Plan.PartIndex("UpperArm", Side.Left);
+            s.Target[shoulder] = Quat.FromAxisAngle(1f, 0f, 0f, -1.2f);
+            s.Run(1.0f);
+
+            Array.Clear(s.Strength);
+            s.Strength[shoulder] = 1f;
+            var v = s.World.View;
+            var ua = s.Ragdoll.BodyLane(upperArm);
+
+            ClearTorques(s);
+            s.Ragdoll.Drive(s.Strength, s.Target);
+            var (bx, by, bz) = (v.TorqueX[ua], v.TorqueY[ua], v.TorqueZ[ua]);
+
+            Assert.True(s.Ragdoll.SeverJoint(elbow));
+            ClearTorques(s);
+            s.Ragdoll.Drive(s.Strength, s.Target);
+            var (ax, ay, az) = (v.TorqueX[ua], v.TorqueY[ua], v.TorqueZ[ua]);
+
+            var beforeNorm = MathF.Sqrt(bx * bx + by * by + bz * bz);
+            var afterNorm = MathF.Sqrt(ax * ax + ay * ay + az * az);
+            var deltaNorm = MathF.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az));
+            Assert.True(deltaNorm > 0.5f, $"severing Elbow barely changed Shoulder torque: delta {deltaNorm}");
+            Assert.True(afterNorm < beforeNorm, $"after {afterNorm} was not less than before {beforeNorm}");
+        }
+
+        // Part 2: Disconnected-component touch resolves to -1 (external support), while intra-component touch resolves to the component ancestor.
+        PartDef Box(string label, (float X, float Y, float Z) pos, (float X, float Y, float Z) size) =>
+            new(label, Side.Center, PartShape.Box, size, pos, Quat.Identity, 1000f, 0.8f, 0f);
+        var gains = new MuscleGains(50f, 1f, 50f, 1f);
+        var armPlan = new BodyPlan(
+            new[]
+            {
+                Box("Pelvis", (0f, 1f, 0f), (0.1f, 0.1f, 0.1f)),
+                Box("UpperArm", (0.25f, 1f, 0f), (0.1f, 0.05f, 0.05f)),
+                Box("LowerArm", (0.45f, 1f, 0f), (0.1f, 0.05f, 0.05f)),
+                Box("Palm", (0.65f, 1f, 0f), (0.08f, 0.05f, 0.05f)),
+                // Placed touching LowerArm (x=0.45) with no direct joint between Fingers and LowerArm.
+                Box("Fingers", (0.45f, 1.05f, 0f), (0.06f, 0.04f, 0.04f)),
+            },
+            new[]
+            {
+                new JointDef("Shoulder", Side.Left, JointKind.Spherical, 0, 1, (0.15f, 1f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+                new JointDef("Elbow", Side.Left, JointKind.Spherical, 1, 2, (0.35f, 1f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+                new JointDef("Wrist", Side.Left, JointKind.Spherical, 2, 3, (0.55f, 1f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+                new JointDef("Fingers", Side.Left, JointKind.Spherical, 3, 4, (0.55f, 1.05f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+            },
+            Array.Empty<SensePointDef>());
+
+        // Case A: Sever Shoulder -> detached arm [UpperArm -> LowerArm -> Palm -> Fingers]. Fingers touches LowerArm (intra-component):
+        // CommonAncestor(Fingers, LowerArm) == LowerArm, so Elbow feedforward still carries LowerArm+Palm+Fingers.
+        using (var w = new Box3DSoaWorld(capacity: 5, gravityY: -10f, jointCapacity: 4))
+        {
+            var r = Ragdoll.Build(w, armPlan, (0f, 0f), 100);
+            var str = new float[4];
+            var tgt = new Quat[4];
+            Array.Fill(tgt, Quat.Identity);
+            Assert.True(r.SeverJoint(0)); // Shoulder
+            w.Step(RagdollScenario.Dt, 4);
+            var touched = false;
+            foreach (var t in w.Facts.Touching)
+            {
+                if ((t.LaneA == r.BodyLane(4) && t.LaneB == r.BodyLane(2)) || (t.LaneA == r.BodyLane(2) && t.LaneB == r.BodyLane(4))) touched = true;
+            }
+            Assert.True(touched, "Fingers and LowerArm did not touch");
+
+            str[1] = 1f; // Elbow only
+            w.View.TorqueX.Clear(); w.View.TorqueY.Clear(); w.View.TorqueZ.Clear();
+            r.Drive(str, tgt);
+            var la = r.BodyLane(2);
+            var elbowTorque = MathF.Sqrt(w.View.TorqueX[la] * w.View.TorqueX[la] + w.View.TorqueY[la] * w.View.TorqueY[la] + w.View.TorqueZ[la] * w.View.TorqueZ[la]);
+            Assert.True(elbowTorque > 0.1f, $"intra-component touch zeroed Elbow feedforward: {elbowTorque}");
+        }
+
+        // Case B: Cross-component touch: Fingers sits inside UpperArm across a severed Elbow, so Fingers touching UpperArm returns -1 (external support)
+        // and drops UpperArm's gravity feedforward to 0 (identical to zero-gravity PD torque at Shoulder).
+        var crossPlan = new BodyPlan(
+            new[]
+            {
+                Box("Pelvis", (0f, 1f, 0f), (0.1f, 0.1f, 0.1f)),
+                Box("UpperArm", (0.25f, 1f, 0f), (0.1f, 0.05f, 0.05f)),
+                Box("LowerArm", (0.50f, 1f, 0f), (0.1f, 0.05f, 0.05f)), // gap from UpperArm so only Palm overlaps UpperArm
+                Box("Palm", (0.25f, 1.05f, 0f), (0.06f, 0.04f, 0.04f)), // overlaps UpperArm across Elbow
+            },
+            new[]
+            {
+                new JointDef("Shoulder", Side.Left, JointKind.Spherical, 0, 1, (0.15f, 1f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+                new JointDef("Elbow", Side.Left, JointKind.Spherical, 1, 2, (0.375f, 1f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+                new JointDef("Wrist", Side.Left, JointKind.Spherical, 2, 3, (0.375f, 1.05f, 0f), (0f, 1f, 0f), -1f, 1f, 1f, gains),
+            },
+            Array.Empty<SensePointDef>());
+
+        using (var wg = new Box3DSoaWorld(capacity: 4, gravityY: -10f, jointCapacity: 3))
+        using (var wz = new Box3DSoaWorld(capacity: 4, gravityY: 0f, jointCapacity: 3))
+        using (var wNoTouch = new Box3DSoaWorld(capacity: 3, gravityY: -10f, jointCapacity: 2))
+        {
+            var rg = Ragdoll.Build(wg, crossPlan, (0f, 0f), 200);
+            var rz = Ragdoll.Build(wz, crossPlan, (0f, 0f), 200);
+            var freePlan = new BodyPlan(
+                crossPlan.Parts.Take(3).ToArray(),
+                crossPlan.Joints.Take(2).ToArray(),
+                Array.Empty<SensePointDef>());
+            var rFree = Ragdoll.Build(wNoTouch, freePlan, (0f, 0f), 300);
+
+            Assert.True(rg.SeverJoint(1)); // Elbow
+            Assert.True(rz.SeverJoint(1));
+            Assert.True(rFree.SeverJoint(1));
+            wg.Step(RagdollScenario.Dt, 4);
+            wz.Step(RagdollScenario.Dt, 4);
+            wNoTouch.Step(RagdollScenario.Dt, 4);
+
+            var touched = false;
+            foreach (var t in wg.Facts.Touching)
+            {
+                if ((t.LaneA == rg.BodyLane(3) && t.LaneB == rg.BodyLane(1)) || (t.LaneA == rg.BodyLane(1) && t.LaneB == rg.BodyLane(3))) touched = true;
+            }
+            Assert.True(touched, "Palm and UpperArm did not touch across severed Elbow");
+
+            var str = new float[] { 1f, 0f, 0f };
+            var tgt = new Quat[] { Quat.Identity, Quat.Identity, Quat.Identity };
+            wg.View.TorqueX.Clear(); wg.View.TorqueY.Clear(); wg.View.TorqueZ.Clear();
+            wz.View.TorqueX.Clear(); wz.View.TorqueY.Clear(); wz.View.TorqueZ.Clear();
+            wNoTouch.View.TorqueX.Clear(); wNoTouch.View.TorqueY.Clear(); wNoTouch.View.TorqueZ.Clear();
+            rg.Drive(str, tgt);
+            rz.Drive(str, tgt);
+            rFree.Drive(str.AsSpan(0, 2), tgt.AsSpan(0, 2));
+
+            var ug = rg.BodyLane(1);
+            var uz = rz.BodyLane(1);
+            var uf = rFree.BodyLane(1);
+            var diffNorm = MathF.Sqrt(
+                (wg.View.TorqueX[ug] - wz.View.TorqueX[uz]) * (wg.View.TorqueX[ug] - wz.View.TorqueX[uz]) +
+                (wg.View.TorqueY[ug] - wz.View.TorqueY[uz]) * (wg.View.TorqueY[ug] - wz.View.TorqueY[uz]) +
+                (wg.View.TorqueZ[ug] - wz.View.TorqueZ[uz]) * (wg.View.TorqueZ[ug] - wz.View.TorqueZ[uz]));
+            var freeNorm = MathF.Sqrt(
+                wNoTouch.View.TorqueX[uf] * wNoTouch.View.TorqueX[uf] +
+                wNoTouch.View.TorqueY[uf] * wNoTouch.View.TorqueY[uf] +
+                wNoTouch.View.TorqueZ[uf] * wNoTouch.View.TorqueZ[uf]);
+            Assert.True(freeNorm > 0.1f, $"unsupported UpperArm should have nonzero gravity feedforward: {freeNorm}");
+            Assert.True(diffNorm < 0.02f, $"cross-component touch did not zero UpperArm feedforward (diff={diffNorm}, free={freeNorm})");
+        }
+    }
 }
