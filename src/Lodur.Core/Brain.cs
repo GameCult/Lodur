@@ -16,6 +16,8 @@ namespace Lodur
         Breaks,
         /// <summary>Air hunger, 0..1: the physiology's urge to breathe, carried by the Actor.</summary>
         AirHunger,
+        /// <summary>Tissue and stump pain, 0..1: the physiology's pain, carried by the Actor.</summary>
+        TissuePain,
     }
 
     public enum ConditionOp
@@ -34,6 +36,7 @@ namespace Lodur
             DriveQuantity.Resolve => drive.Resolve,
             DriveQuantity.Breaks => (double)drive.Breaks,
             DriveQuantity.AirHunger => drive.AirHunger,
+            DriveQuantity.TissuePain => drive.TissuePain,
             _ => drive.WillBroken ? 1.0 : 0.0,
         };
     }

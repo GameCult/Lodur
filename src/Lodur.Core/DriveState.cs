@@ -77,7 +77,16 @@ namespace Lodur
     /// </summary>
     public struct DriveState
     {
-        public double Pain { get; private set; }
+        private double _acutePain;
+
+        internal readonly double AcutePain => _acutePain;
+
+        /// <summary>Tissue and stump pain from the body's <see cref="Physiology"/>, 0..1; written only by the owning <see cref="Actor"/>, 0 with none.</summary>
+        public double TissuePain { get; internal set; }
+
+        /// <summary>Combined pain, 0..1: acute afferent pain plus tissue pain over the remaining headroom (<c>_acutePain + TissuePain * (1 - _acutePain)</c>).</summary>
+        public readonly double Pain => _acutePain + TissuePain * (1.0 - _acutePain);
+
         public double Strain { get; private set; }
 
         /// <summary>Sensory load carried over time, 0..1; it rises under load and decays when quiet.</summary>
@@ -121,7 +130,7 @@ namespace Lodur
         internal bool Step(DriveParameters p, double dt, double afferent, double strainLoad, double load, double pull, double effort)
         {
             Arousal = Math.Min(Math.Max(Arousal + dt * (p.ArousalRise * Math.Max(load, AirHunger) * (1.0 - Arousal) - p.ArousalDecay * Arousal), 0.0), 1.0);
-            Pain = Math.Min(Math.Max(Pain + dt * (p.PainRise * afferent * (1.0 - Pain) - p.PainDecay * Pain), 0.0), 1.0);
+            _acutePain = Math.Min(Math.Max(_acutePain + dt * (p.PainRise * afferent * (1.0 - _acutePain) - p.PainDecay * _acutePain), 0.0), 1.0);
             Strain = Math.Max(0.0, Strain + dt * (strainLoad - p.StrainRecover * Strain));
             var drain = (p.ResolveDrainPain * Pain + p.ResolveDrainStrain * Strain + p.ResolveDrainArousal * Arousal + effort) * (1.0 - pull) * p.DrainTrait;
             var recovery = Pain < p.ResolveRecoversBelowPain && Arousal < p.ResolveRecoversBelowArousal ? p.ResolveRecovery * (1.0 - Resolve) : 0.0;
