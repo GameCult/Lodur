@@ -504,7 +504,7 @@ namespace Lodur
             // 3. Capacities: the weighted mean integrity, then every effect's offsets, then its factors. The blood loss, brain oxygen and pain they read are the values as the step evaluates.
             _drivers[(int)EffectDriver.BloodLoss] = BloodLoss;
             _drivers[(int)EffectDriver.BrainOxygen] = _brainOxygen;
-            _drivers[(int)EffectDriver.Pain] = Math.Max(input.Pain, _pain);
+            _drivers[(int)EffectDriver.Pain] = input.Pain + _pain * (1.0 - input.Pain);
             _consciousness = Capacity(EffectTarget.Consciousness);
             _pumping = Capacity(EffectTarget.BloodPumping);
             _breathing = Capacity(EffectTarget.Breathing);
@@ -675,7 +675,7 @@ namespace Lodur
 
             for (var s = 0; s < _slotDef.Length; s++)
             {
-                if (_slotDef[s] >= 0) Fold(_defs[_slotDef[s]].Effects, target, _slotSeverity[s], _slotAge[s], ref offset, ref factor);
+                if (_slotDef[s] >= 0 && !_partSevered[_slotPart[s]]) Fold(_defs[_slotDef[s]].Effects, target, _slotSeverity[s], _slotAge[s], ref offset, ref factor);
             }
 
             return Clamp01((mean + offset) * factor);
