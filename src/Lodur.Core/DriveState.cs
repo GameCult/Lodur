@@ -142,12 +142,14 @@ namespace Lodur
         }
 
         /// <summary>Steps one tick; returns true on the tick the will breaks (each break, not only the first). <paramref name="pull"/> is the active goal's: it scales resolve drain by (1 - pull). <paramref name="effort"/> is the active goal's resolve drained per second to sustain it (0 while it is involuntary); it joins the drain sum, so pull scales it too.</summary>
-        internal bool Step(DriveParameters p, double dt, double afferent, double strainLoad, double load, double pull, double effort)
+        internal bool Step(DriveParameters p, double dt, double afferent, double strainLoad, double load, double pull, double effort, double painGain = 1.0)
         {
             Arousal = Math.Min(Math.Max(Arousal + dt * (p.ArousalRise * Math.Max(load, AirHunger) * (1.0 - Arousal) - p.ArousalDecay * Arousal), 0.0), 1.0);
             if (p.ZeroSnapEpsilon > 0.0 && load == 0.0 && AirHunger == 0.0 && Arousal < p.ZeroSnapEpsilon) Arousal = 0.0;
-            _acutePain = Math.Min(Math.Max(_acutePain + dt * (p.PainRise * afferent * (1.0 - _acutePain) - p.PainDecay * _acutePain), 0.0), 1.0);
-            if (p.ZeroSnapEpsilon > 0.0 && afferent == 0.0 && _acutePain < p.ZeroSnapEpsilon) _acutePain = 0.0;
+            var effAfferent = painGain == 1.0 ? afferent : afferent * painGain;
+            _acutePain = Math.Min(Math.Max(_acutePain + dt * (p.PainRise * effAfferent * (1.0 - _acutePain) - p.PainDecay * _acutePain), 0.0), 1.0);
+            if (painGain < 1.0 && _acutePain > painGain) _acutePain = painGain;
+            if (p.ZeroSnapEpsilon > 0.0 && effAfferent == 0.0 && _acutePain < p.ZeroSnapEpsilon) _acutePain = 0.0;
             Strain = Math.Max(0.0, Strain + dt * (strainLoad - p.StrainRecover * Strain));
             if (p.ZeroSnapEpsilon > 0.0 && strainLoad == 0.0 && Strain < p.ZeroSnapEpsilon) Strain = 0.0;
             var drain = (p.ResolveDrainPain * Pain + p.ResolveDrainStrain * Strain + p.ResolveDrainArousal * Arousal + effort) * (1.0 - pull) * p.DrainTrait;

@@ -326,10 +326,11 @@ namespace Lodur
 
             _perception.Sense(regionX, regionY, regionZ, sources, emitters, _drive.SensoryGain);
 
+            var painGain = _physiology != null ? _physiology.PainGain : 1.0;
             double afferent = 0.0, strainLoad = 0.0, leak = 0.0;
             for (var r = 0; r < _reflexes.Length; r++)
             {
-                var a = _perception.Afferent(r);
+                var a = painGain == 1.0 ? _perception.Afferent(r) : _perception.Afferent(r) * painGain;
                 var flinch = _reflexes[r].Step(a, _drive);
                 afferent += a;
                 strainLoad += _reflexes[r].StrainLoad;
@@ -368,7 +369,7 @@ namespace Lodur
             // Effort is paid only once the goal is voluntary: the onset (InvoluntarySeconds) runs without will, and without cost.
             var inForce = _brain.Goals[_goal];
             var effort = _tick - _goalSince >= _onset[_goal] ? inForce.Effort : 0.0;
-            if (_drive.Step(_driveP, _dt, afferent, strainLoad, _perception.Load, inForce.Pull, effort))
+            if (_drive.Step(_driveP, _dt, afferent, strainLoad, _perception.Load, inForce.Pull, effort, painGain))
             {
                 events |= TickEvents.WillBroke;
             }

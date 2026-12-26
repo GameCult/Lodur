@@ -74,6 +74,7 @@ namespace Lodur
         private int _pendingSeveredCount;
         private readonly double[] _tissuePainNum;       // per flattened tissue, scratch rebuilt each step
         private double _pain;
+        private double _painGain = 1.0;
         private readonly double _bloodGain;
         private double _airwayBleed;                    // m^3/s into the airway
         private readonly double[] _motor;               // per joint
@@ -259,6 +260,9 @@ namespace Lodur
 
         /// <summary>Tissue and stump pain, 0..1; 0 once dead.</summary>
         public double Pain => Dead ? 0.0 : _pain;
+
+        /// <summary>Pain transmission multiplier from live afflictions (e.g. Analgesia), 0..1; 0 once dead.</summary>
+        public double PainGain => Dead ? 0.0 : _painGain;
 
         /// <summary>True once this body part has been severed (directly or via a severed ancestor).</summary>
         public bool IsPartSevered(int part)
@@ -576,12 +580,23 @@ namespace Lodur
                 }
             }
 
-            _pain = Clamp01(pain);
+            double painOffset = 0.0, painFactor = 1.0;
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] >= 0 && !_partSevered[_slotPart[s]])
+                {
+                    Fold(_defs[_slotDef[s]].Effects, EffectTarget.Pain, _slotSeverity[s], _slotAge[s], ref painOffset, ref painFactor);
+                }
+            }
+
+            _painGain = Clamp01(painFactor);
+            _pain = Clamp01((pain + painOffset) * _painGain);
 
             // 3. Capacities: the weighted mean integrity, then every effect's offsets, then its factors. The blood loss, brain oxygen and pain they read are the values as the step evaluates.
             _drivers[(int)EffectDriver.BloodLoss] = BloodLoss;
             _drivers[(int)EffectDriver.BrainOxygen] = _brainOxygen;
-            _drivers[(int)EffectDriver.Pain] = input.Pain + _pain * (1.0 - input.Pain);
+            var scaledInputPain = Clamp01(input.Pain * _painGain);
+            _drivers[(int)EffectDriver.Pain] = scaledInputPain + _pain * (1.0 - scaledInputPain);
             _consciousness = Capacity(EffectTarget.Consciousness);
             _pumping = Capacity(EffectTarget.BloodPumping);
             _breathing = Capacity(EffectTarget.Breathing);

@@ -10,7 +10,7 @@ namespace Lodur
     /// What an effect shapes. One mechanism reads each: capacities (Consciousness, BloodPumping, Breathing, the last read by gas exchange as
     /// ventilation), an affliction's bleed rate, a part's motor ceiling. The three capacities come first and their order is the capacity index.
     /// </summary>
-    public enum EffectTarget { Consciousness, BloodPumping, Breathing, Bleed, Motor }
+    public enum EffectTarget { Consciousness, BloodPumping, Breathing, Bleed, Motor, Pain }
 
     /// <summary>How an effect's value joins its target: summed into the offsets, or multiplied into the factors.</summary>
     public enum EffectOp { Offset, Factor }
