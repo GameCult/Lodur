@@ -37,6 +37,9 @@ namespace Lodur
         /// </summary>
         public double WillCurve { get; init; } = 0.25;
 
+        /// <summary>Values below this snap to 0 when their driving input is 0 (0 disables snapping for bit-exact exponential decay).</summary>
+        public double ZeroSnapEpsilon { get; init; } = 0.0;
+
         /// <summary>Refuses a value the drive cannot run on, at construction rather than as a NaN several ticks in: every rate, trait and threshold is finite and not negative; WillMendsAt is in (0, 1]; WillCurve is above 0.</summary>
         internal void Validate()
         {
@@ -47,6 +50,7 @@ namespace Lodur
                 (ResolveRecovery, nameof(ResolveRecovery)), (ResolveRecoversBelowPain, nameof(ResolveRecoversBelowPain)),
                 (DrainTrait, nameof(DrainTrait)), (ArousalRise, nameof(ArousalRise)), (ArousalDecay, nameof(ArousalDecay)),
                 (ResolveDrainArousal, nameof(ResolveDrainArousal)), (ResolveRecoversBelowArousal, nameof(ResolveRecoversBelowArousal)),
+                (ZeroSnapEpsilon, nameof(ZeroSnapEpsilon)),
             };
             foreach (var (value, name) in rates)
             {
@@ -116,6 +120,17 @@ namespace Lodur
 
         internal static DriveState Fresh => new DriveState { Resolve = 1.0, Attention = 1.0, Consciousness = 1.0, SensoryGain = 1.0 };
 
+        /// <summary>Zeroes every living drive meter when the owning physiology is dead, leaving break history intact.</summary>
+        internal void ClearOnDeath()
+        {
+            _acutePain = 0.0;
+            TissuePain = 0.0;
+            Strain = 0.0;
+            Arousal = 0.0;
+            AirHunger = 0.0;
+            Consciousness = 0.0;
+        }
+
         /// <summary>A goal's entry effect: sets resolve, then the mend check runs (a break the entry lifts past <see cref="DriveParameters.WillMendsAt"/> is mended). It is not a break and counts none.</summary>
         internal void Enter(DriveParameters p, double resolve)
         {
@@ -130,8 +145,11 @@ namespace Lodur
         internal bool Step(DriveParameters p, double dt, double afferent, double strainLoad, double load, double pull, double effort)
         {
             Arousal = Math.Min(Math.Max(Arousal + dt * (p.ArousalRise * Math.Max(load, AirHunger) * (1.0 - Arousal) - p.ArousalDecay * Arousal), 0.0), 1.0);
+            if (p.ZeroSnapEpsilon > 0.0 && load == 0.0 && AirHunger == 0.0 && Arousal < p.ZeroSnapEpsilon) Arousal = 0.0;
             _acutePain = Math.Min(Math.Max(_acutePain + dt * (p.PainRise * afferent * (1.0 - _acutePain) - p.PainDecay * _acutePain), 0.0), 1.0);
+            if (p.ZeroSnapEpsilon > 0.0 && afferent == 0.0 && _acutePain < p.ZeroSnapEpsilon) _acutePain = 0.0;
             Strain = Math.Max(0.0, Strain + dt * (strainLoad - p.StrainRecover * Strain));
+            if (p.ZeroSnapEpsilon > 0.0 && strainLoad == 0.0 && Strain < p.ZeroSnapEpsilon) Strain = 0.0;
             var drain = (p.ResolveDrainPain * Pain + p.ResolveDrainStrain * Strain + p.ResolveDrainArousal * Arousal + effort) * (1.0 - pull) * p.DrainTrait;
             var recovery = Pain < p.ResolveRecoversBelowPain && Arousal < p.ResolveRecoversBelowArousal ? p.ResolveRecovery * (1.0 - Resolve) : 0.0;
             Resolve = Math.Min(Math.Max(Resolve + dt * (recovery - drain), 0.0), 1.0);

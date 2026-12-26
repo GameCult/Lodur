@@ -374,6 +374,113 @@ namespace Lodur
         }
 
         /// <summary>
+        /// Like <see cref="Afflict(int, int, int, double)"/>, but when the table is full merges into an existing matching
+        /// (affliction, part, tissue) slot or evicts an older slot rather than refusing. Zero-alloc; never increments <see cref="Refused"/>.
+        /// </summary>
+        public bool AfflictRecycling(int affliction, int part, int layer, double severity) =>
+            AfflictRecycling(affliction, part, MemoryMarshal.CreateReadOnlySpan(ref layer, 1), severity);
+
+        /// <summary>
+        /// Like <see cref="Afflict(int, int, ReadOnlySpan{int}, double)"/>, but never refuses on a full table: per layer it takes a free
+        /// slot, else merges into a matching live (affliction, part, tissue) slot preserving summed severity, else evicts the oldest
+        /// untouched slot (preferring already-severed joints, then non-vital tissues, then oldest overall). Zero-alloc; never increments <see cref="Refused"/>.
+        /// </summary>
+        public bool AfflictRecycling(int affliction, int part, ReadOnlySpan<int> layers, double severity)
+        {
+            if ((uint)affliction >= (uint)_defs.Length) throw new ArgumentException("not an affliction.");
+            if (layers.Length == 0) throw new ArgumentException("a wound needs at least one layer.");
+            if (!(severity > 0.0 && !double.IsInfinity(severity))) throw new ArgumentException("severity must be finite and above 0.");
+            for (var i = 0; i < layers.Length; i++)
+            {
+                Flat(part, layers[i]);
+                for (var j = 0; j < i; j++)
+                    if (layers[j] == layers[i]) throw new ArgumentException("a layer is named twice.");
+            }
+
+            if (layers.Length > _slotDef.Length) throw new ArgumentException("wound layer count exceeds affliction table capacity.");
+
+            Span<int> touched = layers.Length <= 16 ? stackalloc int[16] : new int[layers.Length];
+            var touchedCount = 0;
+
+            for (var i = 0; i < layers.Length; i++)
+            {
+                var flat = Flat(part, layers[i]);
+
+                // 1. Free slot.
+                var chosen = -1;
+                for (var s = 0; s < _slotDef.Length; s++)
+                {
+                    if (_slotDef[s] < 0)
+                    {
+                        chosen = s;
+                        break;
+                    }
+                }
+
+                if (chosen >= 0)
+                {
+                    _slotDef[chosen] = affliction;
+                    _slotPart[chosen] = part;
+                    _slotTissue[chosen] = flat;
+                    _slotSeverity[chosen] = severity;
+                    _slotAge[chosen] = 0.0;
+                    touched[touchedCount++] = chosen;
+                    continue;
+                }
+
+                // 2. Merge into matching live (affliction, part, flatTissue) slot.
+                for (var s = 0; s < _slotDef.Length; s++)
+                {
+                    if (_slotDef[s] == affliction && _slotPart[s] == part && _slotTissue[s] == flat)
+                    {
+                        chosen = s;
+                        break;
+                    }
+                }
+
+                if (chosen >= 0)
+                {
+                    _slotSeverity[chosen] += severity;
+                    _slotAge[chosen] = 0.0;
+                    touched[touchedCount++] = chosen;
+                    continue;
+                }
+
+                // 3. Evict oldest untouched slot: Tier 1 parent-joint severed, Tier 2 non-vital tissue, Tier 3 oldest overall.
+                var bestTier = int.MaxValue;
+                var bestAge = double.NegativeInfinity;
+                for (var s = 0; s < _slotDef.Length; s++)
+                {
+                    var isTouched = false;
+                    for (var k = 0; k < touchedCount; k++)
+                    {
+                        if (touched[k] == s) { isTouched = true; break; }
+                    }
+                    if (isTouched) continue;
+
+                    var sp = _slotPart[s];
+                    var pj = _parentJoint[sp];
+                    var tier = (pj >= 0 && _jointSevered[pj]) ? 1 : (!_tissues[_slotTissue[s]].Vital ? 2 : 3);
+                    if (tier < bestTier || (tier == bestTier && _slotAge[s] > bestAge))
+                    {
+                        bestTier = tier;
+                        bestAge = _slotAge[s];
+                        chosen = s;
+                    }
+                }
+
+                _slotDef[chosen] = affliction;
+                _slotPart[chosen] = part;
+                _slotTissue[chosen] = flat;
+                _slotSeverity[chosen] = severity;
+                _slotAge[chosen] = 0.0;
+                touched[touchedCount++] = chosen;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Advances by dt seconds of the caller's clock: afflictions age and change severity (healed ones free their slot), integrity,
         /// capacities, bleeding and regrowth follow, then the airway and the gases on the Acute clock, the motor ceilings, and death is judged once. Bleeding is computed before the airway.
         /// A dead physiology does not change, except that its flows (Bleed, AirwayBleed, Coughed, Drained, DrawnLive, DrawnPooled) read 0 after a Step on it. A non-finite input, or one outside [0, 1], is refused before anything changes.

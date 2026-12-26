@@ -311,7 +311,8 @@ namespace Lodur
 
                 if (_physiology.Dead)
                 {
-                    // Limp and permanent: the drive, goal and perception never change again; targets are left as they were.
+                    // Limp and permanent: zero every living drive meter and leave break history and targets intact.
+                    _drive.ClearOnDeath();
                     strengths.Clear();
                     _tick++;
                     if (_diedReported) return events;
