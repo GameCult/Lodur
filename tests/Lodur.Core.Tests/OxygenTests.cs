@@ -169,10 +169,67 @@ public sealed class OxygenTests
         {
             Assert.Throws<ArgumentException>(() => p.Step(Dt, new PhysiologyInput(bad, 0.0)));
             Assert.Throws<ArgumentException>(() => p.Step(Dt, new PhysiologyInput(0.0, bad)));
+            Assert.Throws<ArgumentException>(() => p.Step(Dt, new PhysiologyInput(0.0, 0.0, ExternalOcclusion: bad)));
         }
 
         Assert.Equal(1.0, p.BloodOxygen);
         p.Step(Dt, new PhysiologyInput(1.0, 1.0));
         Assert.True(p.BloodOxygen < 1.0);
+    }
+
+    [Fact]
+    public void External_occlusion_drives_air_hunger_and_hypoxia_without_liquid_and_zero_is_bit_exact()
+    {
+        var p = Spawn();
+        p.Step(Dt, new PhysiologyInput(0.0, 0.0, ExternalOcclusion: 1.0));
+        Assert.Equal(0.0, p.AirwayLiquid);
+        Assert.Equal(1.0, p.Occlusion);
+        Assert.True(p.BreathUrge >= 0.6, $"expected BreathUrge >= 0.6, got {p.BreathUrge}");
+
+        double outAt = -1.0, deadAt = -1.0, c = p.Consciousness;
+        for (var i = 1; i < (int)(400.0 / Dt) && !p.Dead; i++)
+        {
+            p.Step(Dt, new PhysiologyInput(1.0, c, ExternalOcclusion: 1.0));
+            c = p.Consciousness;
+            var t = (i + 1) * Dt;
+            if (outAt < 0.0 && c <= 0.1) outAt = t;
+            if (p.Dead) deadAt = t;
+        }
+
+        Assert.InRange(outAt, 60.0, 90.0);
+        Assert.InRange(deadAt, 134.0, 360.0);
+        Assert.Equal(DeathCause.Consciousness, p.Cause);
+
+        // ExternalOcclusion = 0.0 is bit-exact with default
+        var a = Spawn();
+        var b = Spawn();
+        for (var i = 0; i < 600; i++)
+        {
+            a.Step(Dt, new PhysiologyInput(0.4, 0.3));
+            b.Step(Dt, new PhysiologyInput(0.4, 0.3, ExternalOcclusion: 0.0));
+        }
+
+        Assert.Equal(a.BloodOxygen, b.BloodOxygen);
+        Assert.Equal(a.BrainOxygen, b.BrainOxygen);
+        Assert.Equal(a.BreathUrge, b.BreathUrge);
+        Assert.Equal(a.Occlusion, b.Occlusion);
+    }
+
+    [Fact]
+    public void Actor_tick_forwards_external_occlusion_to_physiology()
+    {
+        var p = Spawn();
+        var id = Enumerable.Repeat(Quat.Identity, Body.Joints.Count).ToArray();
+        var brain = new Brain { Goals = new[] { new GoalSpec { Id = "calm", Behaviour = new PoseBehaviour { Keys = new[] { id }, FlinchPose = id } } } };
+        var actor = new Actor(Dt, Body.SensePoints.Count, new NerveParameters(), new WithdrawalParameters(), new DriveParameters(), brain, body: Body, physiology: p);
+        var rx = new float[Body.SensePoints.Count];
+        var ry = new float[Body.SensePoints.Count];
+        var rz = new float[Body.SensePoints.Count];
+        var s = new float[Body.Joints.Count];
+        var q = new Quat[Body.Joints.Count];
+
+        actor.Tick(rx, ry, rz, ReadOnlySpan<BoxStimulus>.Empty, s, q, externalOcclusion: 1.0);
+        Assert.True(p.BreathUrge >= 0.6);
+        Assert.True(actor.Drive.AirHunger >= 0.6);
     }
 }

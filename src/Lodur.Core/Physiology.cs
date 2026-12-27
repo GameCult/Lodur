@@ -30,7 +30,7 @@ namespace Lodur
     /// after each joint's motor ceiling (the Actor reports it so, not what the behaviour asked), each in [0, 1]. BreathHeld is whether the breath is held this step
     /// (decided by the Actor on the tick before); Airway is what the caller finds at the airway; Pain is acute pain from the drive in [0, 1]. The default is rest, breathing freely, nothing at the airway, no acute pain.
     /// </summary>
-    public readonly record struct PhysiologyInput(double Arousal, double Effort, bool BreathHeld = false, AirwaySample Airway = default, double Pain = 0.0);
+    public readonly record struct PhysiologyInput(double Arousal, double Effort, bool BreathHeld = false, AirwaySample Airway = default, double Pain = 0.0, double ExternalOcclusion = 0.0);
 
     /// <summary>
     /// The body's physiology: tissue integrity, bound afflictions, blood and its oxygen, the capacities they fold into, the motor ceiling and death.
@@ -75,6 +75,7 @@ namespace Lodur
         private readonly double[] _tissuePainNum;       // per flattened tissue, scratch rebuilt each step
         private double _pain;
         private double _painGain = 1.0;
+        private double _bleedGain = 1.0;
         private readonly double _bloodGain;
         private double _airwayBleed;                    // m^3/s into the airway
         private readonly double[] _motor;               // per joint
@@ -263,6 +264,9 @@ namespace Lodur
 
         /// <summary>Pain transmission multiplier from live afflictions (e.g. Analgesia), 0..1; 0 once dead.</summary>
         public double PainGain => Dead ? 0.0 : _painGain;
+
+        /// <summary>Bleed multiplier from live afflictions (e.g. Clotting), 0..1; 0 once dead.</summary>
+        public double BleedGain => Dead ? 0.0 : _bleedGain;
 
         /// <summary>True once this body part has been severed (directly or via a severed ancestor).</summary>
         public bool IsPartSevered(int part)
@@ -501,6 +505,11 @@ namespace Lodur
                 throw new ArgumentException("the input's pain must be finite and in [0, 1].");
             }
 
+            if (!(input.ExternalOcclusion >= 0.0 && input.ExternalOcclusion <= 1.0))
+            {
+                throw new ArgumentException("the input's external occlusion must be finite and in [0, 1].");
+            }
+
             var air = input.Airway;
             if (!(air.Live >= 0.0 && air.Live < double.PositiveInfinity && air.Pooled >= 0.0 && air.Pooled < double.PositiveInfinity && air.Drop >= 0.0 && air.Drop < double.PositiveInfinity))
             {
@@ -603,6 +612,17 @@ namespace Lodur
 
             // 4. Bleeding: each affliction's bleed effects, through its tissue's vascularity and the pumping; the tissue's airway share enters the airway, the rest leaves through the part's surface.
             // Severed distal parts stop bleeding organism blood; each severed joint whose parent stays attached adds its stump bleed to that parent.
+            double bleedOffset = 0.0, bleedFactor = 1.0;
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] >= 0 && !_partSevered[_slotPart[s]])
+                {
+                    Fold(_defs[_slotDef[s]].Effects, EffectTarget.Clotting, _slotSeverity[s], _slotAge[s], ref bleedOffset, ref bleedFactor);
+                }
+            }
+
+            _bleedGain = Clamp01(bleedFactor);
+
             Array.Clear(_bleed, 0, _bleed.Length);
             var totalBleed = 0.0;
             var internalBleed = 0.0;
@@ -615,6 +635,7 @@ namespace Lodur
                 Fold(_defs[_slotDef[s]].Effects, EffectTarget.Bleed, _slotSeverity[s], _slotAge[s], ref offset, ref factor);
                 var tissue = _tissues[_slotTissue[s]];
                 var rate = Math.Max(0.0, offset * factor) * tissue.Vascularity * _pumping;
+                if (_bleedGain != 1.0) rate *= _bleedGain;
                 _bleed[part] += rate * (1.0 - tissue.AirwayShare);
                 internalBleed += rate * tissue.AirwayShare;
                 totalBleed += rate;
@@ -626,6 +647,7 @@ namespace Lodur
                 var parent = _body.Joints[j].Parent;
                 if (_partSevered[parent]) continue;
                 var rate = _stumpBleed[_body.Joints[j].Child] * _pumping;
+                if (_bleedGain != 1.0) rate *= _bleedGain;
                 _bleed[parent] += rate;
                 totalBleed += rate;
             }
@@ -660,7 +682,7 @@ namespace Lodur
             _drawnLive = at > 0.0 ? drawn * (aw.LiveWeight * air.Live / at) : 0.0;
             _drawnPooled = at > 0.0 ? drawn * (aw.PooledWeight * air.Pooled / at) : 0.0;
             _airwayLiquid = Math.Min(aw.Capacity, after);
-            _occlusion = Clamp01(_airwayLiquid / aw.Capacity);
+            _occlusion = Math.Max(Clamp01(_airwayLiquid / aw.Capacity), input.ExternalOcclusion);
 
             // 5. Regrowth, on the slow clock, only while nothing bleeds.
             if (totalBleed == 0.0)

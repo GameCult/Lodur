@@ -277,7 +277,8 @@ namespace Lodur
         public TickEvents Tick(
             ReadOnlySpan<float> regionX, ReadOnlySpan<float> regionY, ReadOnlySpan<float> regionZ,
             ReadOnlySpan<BoxStimulus> sources, Span<float> strengths, Span<Quat> targets,
-            ReadOnlySpan<Emitter> emitters = default, in AirwaySample airway = default, ReadOnlySpan<PartPose> parts = default, ulong selfFacts = 0UL)
+            ReadOnlySpan<Emitter> emitters = default, in AirwaySample airway = default, ReadOnlySpan<PartPose> parts = default, ulong selfFacts = 0UL,
+            double externalOcclusion = 0.0)
         {
             if ((selfFacts & Perception.InReachFact) != 0UL)
             {
@@ -301,7 +302,7 @@ namespace Lodur
                 // The physiology steps first, on the drive as the last tick left it, and its consciousness is the slot's only writer.
                 // A dead physiology is stepped too: that step zeroes its flows, so they stand only on the tick it died.
                 var wasDead = _physiology.Dead;
-                _physiology.Step(_dt, new PhysiologyInput(_drive.Arousal, _effort, _held, airway, _drive.AcutePain));
+                _physiology.Step(_dt, new PhysiologyInput(_drive.Arousal, _effort, _held, airway, _drive.AcutePain, externalOcclusion));
                 if (!wasDead)
                 {
                     _drive.Consciousness = _physiology.Consciousness;

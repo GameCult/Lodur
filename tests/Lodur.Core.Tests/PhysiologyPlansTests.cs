@@ -185,4 +185,66 @@ public sealed class PhysiologyPlansTests
         Assert.Equal(one.Bleed3, twenty.Bleed3);
         Assert.Equal(one.Lost60, twenty.Lost60);
     }
+
+    [Fact]
+    public void Clotting_zeroes_surface_airway_and_stump_bleed_for_160_s_then_fades_over_40_s_without_erasing_wounds()
+    {
+        var plan = PhysiologyPlans.Humanoid();
+        var clotting = plan.AfflictionIndex("Clotting");
+        var p = Spawn();
+        var pelvis = Body.PartIndex("Pelvis");
+        var torso = Body.PartIndex("Torso");
+        var head = Body.PartIndex("Head");
+        var handL = Body.PartIndex("Palm", Side.Left);
+        var forearmL = Body.PartIndex("LowerArm", Side.Left);
+
+        Assert.True(p.Afflict(Cut, torso, p.TissueIndex(torso, "Muscle"), 20));
+        Assert.True(p.Afflict(Cut, head, p.TissueIndex(head, "Larynx"), 5));
+        Assert.True(p.Afflict(Cut, handL, 0, 105)); // severs WristLeft -> stump bleed on LowerArm.Left
+        p.Step(0.1);
+        Assert.True(p.IsPartSevered(handL));
+        Assert.True(p.Bleed(torso) > 0.0);
+        Assert.True(p.Bleed(forearmL) > 0.0);
+        Assert.True(p.AirwayBleed > 0.0);
+        var painBefore = p.Pain;
+        var integrityBefore = p.Integrity(torso, p.TissueIndex(torso, "Muscle"));
+        Assert.True(painBefore > 0.0);
+        Assert.True(integrityBefore < 1.0);
+        Assert.Equal(1.0, p.BleedGain);
+
+        Assert.True(p.AfflictRecycling(clotting, pelvis, 0, 1.0));
+        p.Step(0.1);
+        Assert.Equal(0.0, p.BleedGain);
+        Assert.Equal(0.0, p.Bleed(torso));
+        Assert.Equal(0.0, p.Bleed(forearmL));
+        Assert.Equal(0.0, p.AirwayBleed);
+        Assert.True(p.Pain > 0.0);
+        Assert.InRange(p.Integrity(torso, p.TissueIndex(torso, "Muscle")), integrityBefore, integrityBefore + 1e-4);
+
+        var volAtClot = p.BloodVolume;
+        // Advance 159 s (total age 159.1 s < 160 s -> severity > 0.2 -> BleedGain == 0.0)
+        for (var i = 0; i < 1590; i++) p.Step(0.1);
+        Assert.Equal(0.0, p.BleedGain);
+        Assert.Equal(0.0, p.Bleed(torso));
+        Assert.Equal(0.0, p.Bleed(forearmL));
+        Assert.Equal(0.0, p.AirwayBleed);
+        Assert.True(p.BloodVolume >= volAtClot);
+
+        // Advance 20 s into fade (age ~179.1 s -> severity ~0.1045 -> BleedGain ~0.4775)
+        for (var i = 0; i < 200; i++) p.Step(0.1);
+        Assert.InRange(p.BleedGain, 0.35, 0.60);
+        Assert.True(p.Bleed(torso) > 0.0);
+        Assert.True(p.Bleed(forearmL) > 0.0);
+
+        // Advance 25 s past 200 s -> Clotting healed, BleedGain == 1.0
+        for (var i = 0; i < 250; i++) p.Step(0.1);
+        Assert.Equal(1.0, p.BleedGain);
+        Assert.False(p.Dead);
+
+        // Dead physiology reports BleedGain == 0.0
+        Assert.True(p.Afflict(Cut, head, p.TissueIndex(head, "Brain"), 20));
+        p.Step(0.1);
+        Assert.True(p.Dead);
+        Assert.Equal(0.0, p.BleedGain);
+    }
 }
