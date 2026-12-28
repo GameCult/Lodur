@@ -177,6 +177,9 @@ namespace Lodur
         /// </summary>
         public double InvoluntarySeconds { get; init; }
 
+        /// <summary>When true, <see cref="Brain.Select"/> skips this goal while <see cref="DriveState.PainGuarding"/> is latched.</summary>
+        public bool GuardedByMovementPain { get; init; }
+
         private Condition[] _when = Array.Empty<Condition>();
         private IReadOnlyList<Condition> _whenView = Array.AsReadOnly(Array.Empty<Condition>());
 
@@ -394,7 +397,7 @@ namespace Lodur
             for (var i = 0; i < Goals.Count; i++)
             {
                 var goal = Goals[i];
-                if (!goal.Eligible(drive))
+                if ((drive.PainGuarding && goal.GuardedByMovementPain) || !goal.Eligible(drive))
                 {
                     continue;
                 }

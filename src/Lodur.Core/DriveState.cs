@@ -40,6 +40,9 @@ namespace Lodur
         /// <summary>Values below this snap to 0 when their driving input is 0 (0 disables snapping for bit-exact exponential decay).</summary>
         public double ZeroSnapEpsilon { get; init; } = 0.0;
 
+        /// <summary>Minimum available <see cref="DriveState.Will"/> required to sustain movement-pain guarding, in [0, 1]. At or below this (or when will is broken) the character is mindless enough to keep thrashing through movement pain.</summary>
+        public double GuardMinWill { get; init; } = 0.30;
+
         /// <summary>Refuses a value the drive cannot run on, at construction rather than as a NaN several ticks in: every rate, trait and threshold is finite and not negative; WillMendsAt is in (0, 1]; WillCurve is above 0.</summary>
         internal void Validate()
         {
@@ -68,6 +71,11 @@ namespace Lodur
             if (!(WillCurve > 0.0 && double.IsFinite(WillCurve)))
             {
                 throw new ArgumentException("WillCurve must be finite and above 0.");
+            }
+
+            if (!(GuardMinWill >= 0.0 && GuardMinWill <= 1.0))
+            {
+                throw new ArgumentException("GuardMinWill must be finite and in [0, 1].");
             }
         }
     }
@@ -118,6 +126,9 @@ namespace Lodur
         /// <summary>Air hunger, 0..1: written each tick by the Actor from its <see cref="Physiology"/> (the only writer), 0 for an Actor with no physiology. It raises arousal like sensory load does.</summary>
         public double AirHunger { get; internal set; }
 
+        /// <summary>True while movement-pain guarding is latched, suppressing goals marked <see cref="GoalSpec.GuardedByMovementPain"/>. Cleared on death, mindless states, or when no guarded goal's raw trigger holds.</summary>
+        public bool PainGuarding { get; internal set; }
+
         internal static DriveState Fresh => new DriveState { Resolve = 1.0, Attention = 1.0, Consciousness = 1.0, SensoryGain = 1.0 };
 
         /// <summary>Zeroes every living drive meter when the owning physiology is dead, leaving break history intact.</summary>
@@ -129,6 +140,7 @@ namespace Lodur
             Arousal = 0.0;
             AirHunger = 0.0;
             Consciousness = 0.0;
+            PainGuarding = false;
         }
 
         /// <summary>A goal's entry effect: sets resolve, then the mend check runs (a break the entry lifts past <see cref="DriveParameters.WillMendsAt"/> is mended). It is not a break and counts none.</summary>

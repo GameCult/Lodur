@@ -273,16 +273,22 @@ namespace Lodur
         /// sources, sensed at the sense region's point. The airway is what the caller finds at the body's airway openings; nothing by default.
         /// The parts are the body's part poses (one per plan part), read when the goal in force has orient layers and ignored otherwise.
         /// <paramref name="selfFacts"/> are the actor's own facts for the planner (the game's; bit 63 is refused), read only by a Brain with wants.
+        /// <paramref name="movementPain"/> is the caller's fresh self-generated movement/impact pain for this tick (finite and &gt;= 0), used only to latch <see cref="DriveState.PainGuarding"/> while in a <see cref="GoalSpec.GuardedByMovementPain"/> goal.
         /// </summary>
         public TickEvents Tick(
             ReadOnlySpan<float> regionX, ReadOnlySpan<float> regionY, ReadOnlySpan<float> regionZ,
             ReadOnlySpan<BoxStimulus> sources, Span<float> strengths, Span<Quat> targets,
             ReadOnlySpan<Emitter> emitters = default, in AirwaySample airway = default, ReadOnlySpan<PartPose> parts = default, ulong selfFacts = 0UL,
-            double externalOcclusion = 0.0)
+            double externalOcclusion = 0.0, double movementPain = 0.0)
         {
             if ((selfFacts & Perception.InReachFact) != 0UL)
             {
                 throw new ArgumentException("Bit 63 is Lodur's reach; the actor's own facts have none.", nameof(selfFacts));
+            }
+
+            if (!(movementPain >= 0.0 && double.IsFinite(movementPain)))
+            {
+                throw new ArgumentException("movementPain must be finite and not negative.", nameof(movementPain));
             }
 
             // The goal that will write this tick: a decision due now commits before the behaviour runs, and one made now cannot (the latency is a tick at least).
@@ -373,6 +379,36 @@ namespace Lodur
             if (_drive.Step(_driveP, _dt, afferent, strainLoad, _perception.Load, inForce.Pull, effort, painGain))
             {
                 events |= TickEvents.WillBroke;
+            }
+
+            // Pain guarding (lodur:ruling:bds-thrash-stops-when-moving-hurts): a lucid character stops thrashing as soon as self-generated
+            // movement pain registers, and holds the guard until no guarded goal passes its raw trigger; mindless states keep thrashing.
+            var mindless = _drive.WillBroken || _drive.Will <= _driveP.GuardMinWill;
+            if (mindless)
+            {
+                _drive.PainGuarding = false;
+            }
+            else if (_drive.PainGuarding)
+            {
+                var anyRawGuardedEligible = false;
+                for (var g = 0; g < _brain.Goals.Count; g++)
+                {
+                    var spec = _brain.Goals[g];
+                    if (spec.GuardedByMovementPain && spec.Eligible(_drive))
+                    {
+                        anyRawGuardedEligible = true;
+                        break;
+                    }
+                }
+
+                if (!anyRawGuardedEligible)
+                {
+                    _drive.PainGuarding = false;
+                }
+            }
+            else if (_brain.Goals[_goal].GuardedByMovementPain && movementPain * painGain > 0.0)
+            {
+                _drive.PainGuarding = true;
             }
 
             // A decision in flight commits at its tick even if the condition that chose it has lapsed; none is made while one is
