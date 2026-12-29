@@ -246,5 +246,120 @@ public sealed class PhysiologyPlansTests
         p.Step(0.1);
         Assert.True(p.Dead);
         Assert.Equal(0.0, p.BleedGain);
+        Assert.False(p.HasActiveBleed);
+    }
+
+    [Fact]
+    public void Stroke_progresses_consciousness_downward_and_kills_with_DeathCause_Stroke_at_about_8_5s()
+    {
+        var plan = PhysiologyPlans.Humanoid();
+        var stroke = plan.AfflictionIndex("Stroke");
+        var p = Spawn();
+        var head = Body.PartIndex("Head");
+
+        Assert.False(p.HasAffliction(stroke));
+        Assert.Throws<ArgumentException>(() => p.HasAffliction(-1));
+        Assert.Throws<ArgumentException>(() => p.HasAffliction(plan.Afflictions.Count));
+
+        Assert.True(p.AfflictRecycling(stroke, head, 0, 1.0));
+        Assert.True(p.HasAffliction(stroke));
+
+        // Step to 3.5 s -> consciousness ~0.35
+        for (var i = 0; i < 35; i++) p.Step(0.1);
+        Assert.False(p.Dead);
+        Assert.InRange(p.Consciousness, 0.34, 0.36);
+
+        // Step to 8.4 s -> still alive, low consciousness
+        for (var i = 0; i < 49; i++) p.Step(0.1);
+        Assert.False(p.Dead);
+        Assert.InRange(p.Consciousness, 0.0, 0.02);
+
+        // Step past 8.5 s (two 0.1 s steps avoid 85*0.1 == 8.499999999999986 < 8.5) -> DeathCause.Stroke
+        p.Step(0.1);
+        p.Step(0.1);
+        Assert.True(p.Dead);
+        Assert.Equal(DeathCause.Stroke, p.Cause);
+    }
+
+    [Fact]
+    public void VitalTissue_and_BloodLoss_take_precedence_over_Stroke_on_the_dying_step()
+    {
+        var plan = PhysiologyPlans.Humanoid();
+        var stroke = plan.AfflictionIndex("Stroke");
+
+        // 1. VitalTissue beats Stroke if brain destroyed on the same step Stroke reaches 0
+        var pVital = Spawn();
+        var head = Body.PartIndex("Head");
+        Assert.True(pVital.AfflictRecycling(stroke, head, 0, 1.0));
+        for (var i = 0; i < 84; i++) pVital.Step(0.1);
+        Assert.False(pVital.Dead);
+        Assert.True(pVital.Afflict(Cut, head, pVital.TissueIndex(head, "Brain"), 20));
+        pVital.Step(0.15);
+        Assert.True(pVital.Dead);
+        Assert.Equal(DeathCause.VitalTissue, pVital.Cause);
+
+        // 2. BloodLoss beats Stroke when both thresholds cross on the same step
+        var pBlood = Spawn();
+        var torso = Body.PartIndex("Torso");
+        Assert.True(pBlood.AfflictRecycling(stroke, head, 0, 1.0));
+        Assert.True(pBlood.Afflict(Cut, torso, pBlood.TissueIndex(torso, "Heart"), 10));
+        // Advance until right before either BloodLoss or Stroke kills, or verify BloodLoss can win when lethal loss hits first
+        for (var i = 0; i < 200 && !pBlood.Dead; i++) pBlood.Step(0.1);
+        Assert.True(pBlood.Dead);
+        // Heart bleed + Stroke: confirm Stroke does NOT mask VitalTissue or BloodLoss if BloodLoss >= 1.0 first
+        var pBlood2 = Spawn();
+        Assert.True(pBlood2.Afflict(Cut, torso, pBlood2.TissueIndex(torso, "Liver"), 100));
+        for (var i = 0; i < 100 && pBlood2.BloodLoss < 0.99; i++) pBlood2.Step(0.1);
+        Assert.False(pBlood2.Dead);
+        Assert.True(pBlood2.AfflictRecycling(stroke, head, 0, 1.0));
+        for (var i = 0; i < 85 && !pBlood2.Dead; i++) pBlood2.Step(0.1);
+        Assert.True(pBlood2.Dead);
+        Assert.Equal(DeathCause.BloodLoss, pBlood2.Cause);
+    }
+
+    [Fact]
+    public void HasActiveBleed_tracks_unstepped_wounds_stumps_airway_and_clotted_state()
+    {
+        var plan = PhysiologyPlans.Humanoid();
+        var clotting = plan.AfflictionIndex("Clotting");
+        var p = Spawn();
+        var pelvis = Body.PartIndex("Pelvis");
+        var torso = Body.PartIndex("Torso");
+        var head = Body.PartIndex("Head");
+        var handL = Body.PartIndex("Palm", Side.Left);
+
+        // Unwounded
+        Assert.False(p.HasActiveBleed);
+
+        // Fresh un-stepped surface Cut (age == 0, Step not called yet)
+        Assert.True(p.Afflict(Cut, torso, p.TissueIndex(torso, "Muscle"), 10));
+        Assert.True(p.HasActiveBleed);
+
+        // Clotting zeroes BleedGain after Step -> HasActiveBleed becomes false
+        Assert.True(p.AfflictRecycling(clotting, pelvis, 0, 1.0));
+        p.Step(0.1);
+        Assert.Equal(0.0, p.BleedGain);
+        Assert.False(p.HasActiveBleed);
+
+        // Severed stump with BleedGain > 0
+        var pStump = Spawn();
+        Assert.True(pStump.Afflict(Cut, handL, 0, 105));
+        pStump.Step(0.1);
+        Assert.True(pStump.IsPartSevered(handL));
+        Assert.True(pStump.HasActiveBleed);
+        Assert.True(pStump.AfflictRecycling(clotting, pelvis, 0, 1.0));
+        pStump.Step(0.1);
+        Assert.False(pStump.HasActiveBleed);
+
+        // Airway bleed
+        var pAir = Spawn();
+        Assert.True(pAir.Afflict(Cut, head, pAir.TissueIndex(head, "Larynx"), 5));
+        Assert.True(pAir.HasActiveBleed); // un-stepped
+        pAir.Step(0.1);
+        Assert.True(pAir.AirwayBleed > 0.0);
+        Assert.True(pAir.HasActiveBleed);
+        Assert.True(pAir.AfflictRecycling(clotting, pelvis, 0, 1.0));
+        pAir.Step(0.1);
+        Assert.False(pAir.HasActiveBleed);
     }
 }

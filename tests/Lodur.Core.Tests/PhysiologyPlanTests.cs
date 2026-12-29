@@ -124,6 +124,7 @@ public sealed class PhysiologyPlanTests
         Refuses(() => Plan(afflictions: new[] { a, a }));                                      // duplicate affliction label
         Refuses(() => Plan(afflictions: new[] { a with { Label = "" } }));
         Refuses(() => Plan(afflictions: new[] { a with { SeverityRate = double.NaN } }));
+        Refuses(() => Plan(afflictions: new[] { a with { KillCause = (DeathCause)999 } }));
         Refuses(() => Plan(afflictions: new[] { a with { Effects = new[] { new Effect(EffectTarget.Consciousness, EffectOp.Offset, EffectDriver.Severity, Array.Empty<(double X, double Y)>()) } } }));
         Refuses(() => Plan(afflictions: new[] { a with { Effects = new[] { Fx(curve: new[] { (1.0, 0.0), (0.5, 0.0) }) } } }));   // x decreases
         Refuses(() => Plan(afflictions: new[] { a with { Effects = new[] { Fx(curve: new[] { (0.0, double.NaN) }) } } }));

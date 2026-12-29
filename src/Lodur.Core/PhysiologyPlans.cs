@@ -123,6 +123,10 @@ namespace Lodur
                 {
                     Curve(EffectTarget.Clotting, EffectOp.Factor, EffectDriver.Severity, (0.0, 1.0), (0.2, 0.0), (1.0, 0.0)),
                 }),
+                new AfflictionDef("Stroke", PhysiologyClock.Acute, 0.0, false, new[]
+                {
+                    Curve(EffectTarget.Consciousness, EffectOp.Factor, EffectDriver.Age, (0.0, 1.0), (1.5, 0.70), (3.5, 0.35), (6.0, 0.12), (8.5, 0.0)),
+                }) { KillCause = DeathCause.Stroke },
             };
 
             // ATLS class IV past 40% loss (research df-and-atls) puts the lethal fraction at 0.5 (play-tuned); regrowth is RimWorld's 0.333 per slow day.

@@ -172,6 +172,9 @@ namespace Lodur
 
         /// <summary>True when live severity contributes toward the part's <see cref="PartTissuesDef.SeverThreshold"/>.</summary>
         public bool Severs { get; init; }
+
+        /// <summary>Death cause reported when an active instance on an unsevered part drives consciousness to 0 (<see cref="DeathCause.None"/> falls back to <see cref="DeathCause.Consciousness"/>).</summary>
+        public DeathCause KillCause { get; init; } = DeathCause.None;
     }
 
     /// <summary>
@@ -355,6 +358,7 @@ namespace Lodur
                 if (!labels.Add(a.Label)) throw new ArgumentException($"affliction '{a.Label}': the label is not unique.");
                 _afflictionIndex.Add(a.Label, i);
                 if (!Enum.IsDefined(typeof(PhysiologyClock), a.Clock)) throw new ArgumentException($"affliction '{a.Label}': the clock is not defined.");
+                if (!Enum.IsDefined(typeof(DeathCause), a.KillCause)) throw new ArgumentException($"affliction '{a.Label}': the kill cause is not defined.");
                 if (!IsFinite(a.SeverityRate)) throw new ArgumentException($"affliction '{a.Label}': the severity rate is not finite.");
                 if (!(IsFinite(a.PainPerSeverity) && a.PainPerSeverity >= 0.0)) throw new ArgumentException($"affliction '{a.Label}': PainPerSeverity is not finite and at least 0.");
                 foreach (var e in a.Effects)

@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace Lodur
 {
     /// <summary>Why a body died; the first rule that held at the end of the step that killed it (ruling bds-death).</summary>
-    public enum DeathCause { None, VitalTissue, BloodLoss, Consciousness }
+    public enum DeathCause { None, VitalTissue, BloodLoss, Consciousness, Stroke }
 
     /// <summary>
     /// The liquid at a body's airway openings this step, as the caller measures it: the live liquid and the pooled liquid, each a non-negative amount
@@ -267,6 +267,51 @@ namespace Lodur
 
         /// <summary>Bleed multiplier from live afflictions (e.g. Clotting), 0..1; 0 once dead.</summary>
         public double BleedGain => Dead ? 0.0 : _bleedGain;
+
+        /// <summary>True while alive and actively losing blood through surface, airway, stump, or freshly bound un-stepped bleed slots.</summary>
+        public bool HasActiveBleed
+        {
+            get
+            {
+                if (Dead) return false;
+                if (_airwayBleed > 0.0) return true;
+                for (var p = 0; p < _bleed.Length; p++)
+                {
+                    if (_bleed[p] > 0.0) return true;
+                }
+
+                if (_bleedGain > 0.0 && _pumping > 0.0)
+                {
+                    for (var j = 0; j < _jointSevered.Length; j++)
+                    {
+                        if (_jointSevered[j] && !_partSevered[_body.Joints[j].Parent] && _stumpBleed[_body.Joints[j].Child] > 0.0)
+                            return true;
+                    }
+
+                    for (var s = 0; s < _slotDef.Length; s++)
+                    {
+                        if (_slotDef[s] < 0 || _slotAge[s] != 0.0 || _partSevered[_slotPart[s]]) continue;
+                        if (_tissues[_slotTissue[s]].Vascularity <= 0.0) continue;
+                        double offset = 0.0, factor = 1.0;
+                        Fold(_defs[_slotDef[s]].Effects, EffectTarget.Bleed, _slotSeverity[s], 0.0, ref offset, ref factor);
+                        if (offset * factor > 0.0) return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary>True when at least one live slot holds <paramref name="affliction"/>.</summary>
+        public bool HasAffliction(int affliction)
+        {
+            if ((uint)affliction >= (uint)_defs.Length) throw new ArgumentException("not an affliction.");
+            for (var s = 0; s < _slotDef.Length; s++)
+            {
+                if (_slotDef[s] == affliction) return true;
+            }
+            return false;
+        }
 
         /// <summary>True once this body part has been severed (directly or via a severed ancestor).</summary>
         public bool IsPartSevered(int part)
@@ -745,7 +790,19 @@ namespace Lodur
             }
 
             if (cause == DeathCause.None && BloodLoss >= 1.0) cause = DeathCause.BloodLoss;
-            if (cause == DeathCause.None && _consciousness <= 0.0) cause = DeathCause.Consciousness;
+            if (cause == DeathCause.None && _consciousness <= 0.0)
+            {
+                for (var s = 0; s < _slotDef.Length; s++)
+                {
+                    if (_slotDef[s] >= 0 && !_partSevered[_slotPart[s]] && _defs[_slotDef[s]].KillCause != DeathCause.None)
+                    {
+                        cause = _defs[_slotDef[s]].KillCause;
+                        break;
+                    }
+                }
+
+                if (cause == DeathCause.None) cause = DeathCause.Consciousness;
+            }
             if (cause != DeathCause.None)
             {
                 Dead = true;
