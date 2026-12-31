@@ -473,6 +473,7 @@ namespace Lodur
                 if (changed || _pendingTarget != _target)
                 {
                     _directSince = -1;
+                    _impatient = false;
                 }
 
                 _goal = _pending;

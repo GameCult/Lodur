@@ -297,6 +297,38 @@ public sealed class PlannerFrustrationTests
     }
 
     [Fact]
+    public void Frustration_during_pending_switch_does_not_bypass_new_goal_dwell()
+    {
+        const uint Bell = 4;
+        var brain = new Brain
+        {
+            PlanDepth = 3, DirectDiscount = 0.5, FrustrationSeconds = 1.0, RetrySeconds = 30.0, Start = 0,
+            Goals = new[]
+            {
+                Goal("open", 3.0, Kinds(Door), This(Open)),
+                Goal("guard", 4.0, Kinds(Knife), dwell: 60.0) with { Considerations = new[] { new Consideration(ConsiderationInput.Drive, 0.0, 1.0, 0.9, 0.9, 1.0, DriveQuantity.Pain) } },
+                Goal("alt", 4.0, Kinds(Bell), dwell: 60.0),
+            },
+        };
+        var b = new Bench(Build(brain));
+        var door = new[] { BoltedDoor() };
+        var doorAndKnife = new[] { BoltedDoor(), Thing(2, Knife, 1f) };
+        var all = new[] { BoltedDoor(), Thing(2, Knife, 1f), Thing(3, Bell, 1f) };
+
+        var direct = b.RunToDirect(door);
+        b.Run(94, door);                                     // 5 ticks before frustration (100 ticks)
+        b.Run(5, doorAndKnife);                              // schedules switch to guard (latency 10); frustration fires while pending
+        Assert.Equal(TickEvents.Frustrated, b.Step(doorAndKnife) & TickEvents.Frustrated);
+        Assert.Equal(0, b.A.GoalIndex);
+        Assert.Equal(direct + 100, b.Frustrated[0]);
+
+        b.Run(Latency, all);                                 // guard commits; bell is already present with same priority and higher score
+        Assert.Equal(1, b.A.GoalIndex);
+        b.Run(Latency + 5, all);                             // guard's 60 s dwell must hold; impatience from the old direct try must not leak
+        Assert.Equal(1, b.A.GoalIndex);
+    }
+
+    [Fact]
     public void The_timer_starts_again_when_one_direct_try_replaces_another()
     {
         var brain = new Brain
