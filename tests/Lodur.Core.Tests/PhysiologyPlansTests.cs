@@ -362,4 +362,15 @@ public sealed class PhysiologyPlansTests
         pAir.Step(0.1);
         Assert.False(pAir.HasActiveBleed);
     }
+
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Step_rejects_negative_and_non_finite_dt(double badDt)
+    {
+        var p = Spawn();
+        Assert.Throws<ArgumentException>(() => p.Step(badDt));
+    }
 }

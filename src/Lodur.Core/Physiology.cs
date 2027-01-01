@@ -540,6 +540,11 @@ namespace Lodur
         /// </summary>
         public void Step(double dt, in PhysiologyInput input = default)
         {
+            if (!(dt >= 0.0 && dt < double.PositiveInfinity))
+            {
+                throw new ArgumentException("dt must be finite and not negative.");
+            }
+
             if (!(input.Arousal >= 0.0 && input.Arousal <= 1.0 && input.Effort >= 0.0 && input.Effort <= 1.0))
             {
                 throw new ArgumentException("the input's arousal and effort must be finite and in [0, 1].");
@@ -666,7 +671,7 @@ namespace Lodur
                 }
             }
 
-            _bleedGain = Clamp01(bleedFactor);
+            _bleedGain = Clamp01((1.0 + bleedOffset) * bleedFactor);
 
             Array.Clear(_bleed, 0, _bleed.Length);
             var totalBleed = 0.0;
